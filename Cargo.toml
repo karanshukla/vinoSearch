@@ -25,7 +25,7 @@ openvino = { version = "0.11", features = ["runtime-linking"] }
 openvino-sys = { version = "0.11", features = ["runtime-linking"] }
 # 0.6.0: `detect` counts an `ovfetch npu install` prefix, whose libraries
 # runtime.rs preloads.
-ovfetch = { version = "0.6.0", default-features = false }
+ovfetch = { version = "0.7.0", default-features = false }
 # SQLCipher in place of SQLite (#4), against the system's libcrypto (OpenSSL
 # 3): security fixes come with the distro's updates, and building needs
 # libssl-dev / openssl-devel rather than OpenSSL's Perl build. Without a key
