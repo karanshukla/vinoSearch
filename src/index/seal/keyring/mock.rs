@@ -267,7 +267,8 @@ pub fn bus(tag: &str) -> Option<(Child, String, PathBuf)> {
         .spawn()
         .ok()?;
     for _ in 0..200 {
-        if dir.join("bus").exists() {
+        // The socket file exists from bind(), a moment before listen() accepts.
+        if std::os::unix::net::UnixStream::connect(dir.join("bus")).is_ok() {
             return Some((child, address, dir));
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
