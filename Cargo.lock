@@ -3069,9 +3069,9 @@ dependencies = [
 
 [[package]]
 name = "ovfetch"
-version = "0.7.0"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e15e18078c9eeb16bcb58687c47ae53b6f1d53f60b691120e4bbba8e071daa13"
+checksum = "06d70fb5ab389083eff9b32257d63e5ee3312b98781c6d3fa860150e6ea06364"
 dependencies = [
  "anyhow",
  "serde",
