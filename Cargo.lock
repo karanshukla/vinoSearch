@@ -3011,8 +3011,9 @@ dependencies = [
 
 [[package]]
 name = "openvino"
-version = "0.11.1"
-source = "git+https://github.com/karanshukla/openvino-rs?rev=f72cadbf98921fc463c9ec24cfdc0bdf6611563a#f72cadbf98921fc463c9ec24cfdc0bdf6611563a"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbb0926562e058f75a3b4c8f9244298f25c5a66c9501d29c002fa64c238e7d8c"
 dependencies = [
  "openvino-finder",
  "openvino-sys",
@@ -3020,8 +3021,9 @@ dependencies = [
 
 [[package]]
 name = "openvino-finder"
-version = "0.11.1"
-source = "git+https://github.com/karanshukla/openvino-rs?rev=f72cadbf98921fc463c9ec24cfdc0bdf6611563a#f72cadbf98921fc463c9ec24cfdc0bdf6611563a"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c170f1c9687398a51db24389e45c94aa4e292241ce6ebb7d9a09d354f65545a"
 dependencies = [
  "cfg-if",
  "log",
@@ -3029,8 +3031,9 @@ dependencies = [
 
 [[package]]
 name = "openvino-sys"
-version = "0.11.1"
-source = "git+https://github.com/karanshukla/openvino-rs?rev=f72cadbf98921fc463c9ec24cfdc0bdf6611563a#f72cadbf98921fc463c9ec24cfdc0bdf6611563a"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b19d78502aca6919fded1d1c7af3d0feef7737dcd42d998298ec69a99e485cb5"
 dependencies = [
  "env_logger",
  "libloading 0.8.9",

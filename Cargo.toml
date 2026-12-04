@@ -20,9 +20,10 @@ clap = { version = "4.5", features = ["derive", "env"] }
 # dlopen for the NPU prefix's libraries (openvino-sys already pulls it in).
 libloading = "0.9"
 # Loaded at runtime from ovfetch's prefix, so the build never links against a
-# directory that may be replaced and nothing needs an rpath.
-openvino = { version = "0.11", features = ["runtime-linking"] }
-openvino-sys = { version = "0.11", features = ["runtime-linking"] }
+# directory that may be replaced and nothing needs an rpath. 0.11.2 for
+# Core::compile_model_from_file (intel/openvino-rs#202).
+openvino = { version = "0.11.2", features = ["runtime-linking"] }
+openvino-sys = { version = "0.11.2", features = ["runtime-linking"] }
 # 0.6.0: `detect` counts an `ovfetch npu install` prefix, whose libraries
 # runtime.rs preloads.
 ovfetch = { version = "0.7.0", default-features = false }
@@ -66,10 +67,3 @@ codepage = "0.1"
 zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1"] }
 systemd-journal-logger = "2.2.2"
 
-# Core::compile_model_from_file, until intel/openvino-rs#202 is released.
-# Pinned by commit; all three come from the same tree because openvino-sys
-# declares `links`, so a second copy from crates.io cannot coexist.
-[patch.crates-io]
-openvino = { git = "https://github.com/karanshukla/openvino-rs", rev = "f72cadbf98921fc463c9ec24cfdc0bdf6611563a" }
-openvino-sys = { git = "https://github.com/karanshukla/openvino-rs", rev = "f72cadbf98921fc463c9ec24cfdc0bdf6611563a" }
-openvino-finder = { git = "https://github.com/karanshukla/openvino-rs", rev = "f72cadbf98921fc463c9ec24cfdc0bdf6611563a" }
