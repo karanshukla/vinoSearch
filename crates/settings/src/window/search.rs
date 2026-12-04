@@ -525,8 +525,7 @@ impl SearchWindow {
         let Some(notice) = self.notice.clone() else {
             return;
         };
-        ui.add_space(8.0);
-        if widgets::notice(ui, widgets::Tone::Info, &notice) {
+        if widgets::toast(ui.ctx(), widgets::Tone::Info, &notice) {
             self.notice = None;
         }
     }

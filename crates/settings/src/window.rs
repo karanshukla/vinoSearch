@@ -772,11 +772,10 @@ impl SettingsWindow {
                     },
                 );
             }
-            if let Some(notice) = self.notice.clone() {
-                ui.add_space(12.0);
-                if widgets::notice(ui, Tone::Error, &notice) {
-                    self.notice = None;
-                }
+            if let Some(notice) = self.notice.clone()
+                && widgets::toast(ui.ctx(), Tone::Error, &notice)
+            {
+                self.notice = None;
             }
             match self.page {
                 Page::Index => self.index(ui, status, largest),
