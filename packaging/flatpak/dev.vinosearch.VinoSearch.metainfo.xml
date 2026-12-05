@@ -20,6 +20,15 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="15.0.0" date="2026-12-05">
+      <description>
+        <ul>
+          <li>Settings notices show as floating toasts</li>
+          <li>Models compile straight from file, using less memory when the cache is warm</li>
+          <li>Fix: long subfolder paths no longer overlap the estimate actions</li>
+        </ul>
+      </description>
+    </release>
     <release version="14.0.0" date="2026-11-27">
       <description>
         <ul>
