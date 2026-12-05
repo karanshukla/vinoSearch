@@ -242,7 +242,7 @@ impl Stage {
         in_flight: usize,
     ) -> Result<Self> {
         let cache = cache_root.join(cache_key(device, len));
-        let (mut compiled, fresh) =
+        let (compiled, fresh) =
             compile_cached(
                 core,
                 device,
@@ -386,7 +386,7 @@ impl ImageStage {
             &format!("vision{tokens}"),
         ));
         let path = crate::ml::model::vision_path(vision_dir);
-        let (mut vision, vision_fresh) = compile_cached(core, device, &cache, |core| {
+        let (vision, vision_fresh) = compile_cached(core, device, &cache, |core| {
             compile_file(core, &path, device)
         })?;
         let cache = cache_root.join(stage_key(
@@ -395,7 +395,7 @@ impl ImageStage {
             &format!("image{tokens}"),
         ));
         let path = crate::ml::model::image_text_path(model_dir);
-        let (mut text, text_fresh) = compile_cached(core, device, &cache, |core| {
+        let (text, text_fresh) = compile_cached(core, device, &cache, |core| {
             compile_file(core, &path, device)
         })?;
         let id = |t: &str| {
@@ -473,7 +473,7 @@ impl AudioStage {
         );
         let cache = cache_root.join(stage_key(crate::ml::model::AUDIO_REVISION, device, "audio"));
         let path = crate::ml::model::audio_path(&audio_dir);
-        let (mut audio, audio_fresh) = compile_cached(core, device, &cache, |core| {
+        let (audio, audio_fresh) = compile_cached(core, device, &cache, |core| {
             compile_file(core, &path, device)
         })?;
         let cache = cache_root.join(stage_key(
@@ -482,7 +482,7 @@ impl AudioStage {
             "audio_text",
         ));
         let path = crate::ml::model::audio_text_path(model_dir);
-        let (mut text, text_fresh) = compile_cached(core, device, &cache, |core| {
+        let (text, text_fresh) = compile_cached(core, device, &cache, |core| {
             compile_file(core, &path, device)
         })?;
         Ok(Self {

@@ -470,7 +470,7 @@ impl Graph {
         device: &str,
         cache: &Path,
     ) -> Result<Self> {
-        let (mut compiled, fresh) =
+        let (compiled, fresh) =
             crate::ml::embed::compile_cached(core, device, cache, |core| {
                 let mut model = core
                     .read_model_from_file(path.to_str().context("model path is not UTF-8")?, "")
