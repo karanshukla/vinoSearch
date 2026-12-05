@@ -145,7 +145,7 @@ pub struct ProbeTiming {
 pub fn probe(core: &mut Core, device: &str) -> Result<ProbeTiming> {
     let model = core.read_model_from_buffer(PROBE_ONNX, None)?;
     let t0 = Instant::now();
-    let mut compiled = core.compile_model(&model, DeviceType::from(device))?;
+    let compiled = core.compile_model(&model, DeviceType::from(device))?;
     let compile_ms = t0.elapsed().as_millis();
     let mut request = compiled.create_infer_request()?;
 
