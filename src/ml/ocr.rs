@@ -470,17 +470,16 @@ impl Graph {
         device: &str,
         cache: &Path,
     ) -> Result<Self> {
-        let (mut compiled, fresh) =
-            crate::ml::embed::compile_cached(core, device, cache, |core| {
-                let mut model = core
-                    .read_model_from_file(path.to_str().context("model path is not UTF-8")?, "")
-                    .with_context(|| format!("reading {}", path.display()))?;
-                model
-                    .reshape_single_input(&openvino::PartialShape::new_static(4, &shape)?)
-                    .context("reshaping to a static shape")?;
-                core.compile_model(&model, DeviceType::from(device))
-                    .with_context(|| format!("compiling {}", path.display()))
-            })?;
+        let (compiled, fresh) = crate::ml::embed::compile_cached(core, device, cache, |core| {
+            let mut model = core
+                .read_model_from_file(path.to_str().context("model path is not UTF-8")?, "")
+                .with_context(|| format!("reading {}", path.display()))?;
+            model
+                .reshape_single_input(&openvino::PartialShape::new_static(4, &shape)?)
+                .context("reshaping to a static shape")?;
+            core.compile_model(&model, DeviceType::from(device))
+                .with_context(|| format!("compiling {}", path.display()))
+        })?;
         Ok(Self {
             request: compiled.create_infer_request()?,
             _compiled: compiled,
