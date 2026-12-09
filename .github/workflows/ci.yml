@@ -76,7 +76,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Advisories are skipped on PRs: a new RustSec advisory says nothing about
+      # the PR's diff and turns every open PR red at once. Pushes to main and
+      # advisories.yml (daily) still check them.
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check ${{ github.event_name == 'pull_request' && 'bans licenses sources' || '' }}
 
   # Line coverage of the workspace's tests, as lcov (artifact) and a summary
   # table on the run page. The floor sits a few points under what CI
