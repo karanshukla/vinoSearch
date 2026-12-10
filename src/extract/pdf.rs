@@ -8,8 +8,9 @@ use super::Extract;
 use crate::index::chunk;
 
 /// The text layer of pages `from..from + count`, NFKC so ligatures like `ﬁ`
-/// read as `fi`, without its headers, footers and page numbers. A scan has
-/// none and comes out empty. The whole file is loaded each run, but only
+/// read as `fi`, without its headers, footers and page numbers. A scanned
+/// page has none: it comes out empty and is listed in `scanned`, as is a page
+/// whose text doesn't decode. The whole file is loaded each run, but only
 /// these pages' content is decoded, which is most of the time a page takes.
 pub(super) fn pdf(bytes: &[u8], from: usize, count: usize) -> Result<Extract> {
     let mut doc = lopdf::Document::load_mem(bytes)?;
@@ -18,18 +19,24 @@ pub(super) fn pdf(bytes: &[u8], from: usize, count: usize) -> Result<Extract> {
     }
     prefer_to_unicode(&mut doc);
     let pages = doc.get_pages();
+    let mut scanned = Vec::new();
     let mut texts: Vec<(usize, String)> = pages
-        .keys()
+        .iter()
         .enumerate()
         .skip(from)
         .take(count)
-        .map(|(i, p)| {
+        .map(|(i, (n, id))| {
             let text = doc
-                .extract_text(&[*p])
+                .extract_text(&[*n])
                 .unwrap_or_default()
                 .nfkc()
                 .collect::<String>();
-            (i + 1, if readable(&text) { text } else { String::new() })
+            let empty = text.trim().is_empty();
+            let keep = !empty && readable(&text);
+            if (empty && shows_an_image(&doc, *id)) || (!empty && !keep) {
+                scanned.push(i + 1);
+            }
+            (i + 1, if keep { text } else { String::new() })
         })
         .collect();
     drop_furniture(&mut texts);
@@ -40,7 +47,56 @@ pub(super) fn pdf(bytes: &[u8], from: usize, count: usize) -> Result<Extract> {
     Ok(Extract {
         parts: pages.len(),
         chunks,
+        scanned,
     })
+}
+
+/// Whether a page draws an image XObject, itself or through a form XObject it
+/// draws. A blank page has none, so it isn't rendered and OCR'd for nothing (pinned by
+/// `extract::tests::pages_with_an_image_and_no_text_are_listed_as_scanned`).
+/// An image written inline in the content stream (`BI ... EI`) isn't seen;
+/// scanners write XObjects.
+fn shows_an_image(doc: &lopdf::Document, page: lopdf::ObjectId) -> bool {
+    let Ok((own, ids)) = doc.get_page_resources(page) else {
+        return false;
+    };
+    own.into_iter()
+        .chain(ids.iter().filter_map(|id| doc.get_dictionary(*id).ok()))
+        .any(|r| has_image(doc, r, 0))
+}
+
+/// Forms nest; past this depth a damaged or looping file isn't followed.
+const MAX_FORM_DEPTH: usize = 4;
+
+fn has_image(doc: &lopdf::Document, resources: &lopdf::Dictionary, depth: usize) -> bool {
+    use lopdf::Object;
+    let Some(Object::Dictionary(xobjects)) =
+        resources.get(b"XObject").ok().and_then(|o| resolve(doc, o))
+    else {
+        return false;
+    };
+    xobjects.iter().any(|(_, x)| {
+        let Some(Object::Stream(s)) = resolve(doc, x) else {
+            return false;
+        };
+        match s.dict.get(b"Subtype").and_then(Object::as_name) {
+            Ok(b"Image") => true,
+            Ok(b"Form") if depth < MAX_FORM_DEPTH => {
+                match s.dict.get(b"Resources").ok().and_then(|o| resolve(doc, o)) {
+                    Some(Object::Dictionary(r)) => has_image(doc, r, depth + 1),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    })
+}
+
+fn resolve<'a>(doc: &'a lopdf::Document, o: &'a lopdf::Object) -> Option<&'a lopdf::Object> {
+    match o {
+        lopdf::Object::Reference(id) => doc.get_object(*id).ok(),
+        o => Some(o),
+    }
 }
 
 /// Lines at each end of a page that may be its header or footer.

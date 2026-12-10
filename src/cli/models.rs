@@ -26,7 +26,7 @@ fn print_parity(device: &str) -> Result<()> {
     let min = parity::MIN_COSINE;
     let checks = embed::parity(&cache_dir()?, device);
     if checks.iter().all(|(_, cosine)| cosine.is_none()) {
-        println!("parity:    not checked yet; each stage is the next time it loads on {device}");
+        println!("parity:    not checked yet (checked on first load on {device})");
         return Ok(());
     }
     let found: Vec<String> = checks
@@ -42,7 +42,7 @@ fn print_parity(device: &str) -> Result<()> {
     );
     for (stage, cosine) in &checks {
         if let Some(c) = cosine.filter(|c| *c < min) {
-            println!("warning:   the {stage} stage gave {c:.4} on {device}, so it runs on CPU");
+            println!("warning:   {stage} failed parity ({c:.4} on {device}); falling back to CPU");
         }
     }
     Ok(())

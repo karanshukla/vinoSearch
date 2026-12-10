@@ -20,6 +20,9 @@ pub fn search(query: &str, n: usize, openvino_dir: Option<PathBuf>, s: &Settings
     let t1 = Instant::now();
     let vectors = index::Vectors::load(&conn)?;
     let words = index::Words::find(&conn, text);
+    for (typed, instead) in words.iter().flat_map(|w| &w.corrected) {
+        eprintln!("no file has \"{typed}\": matching words also as {instead}");
+    }
     let mut hits = Vec::new();
     for kind in kinds {
         hits.extend(index::search(

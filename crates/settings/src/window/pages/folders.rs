@@ -44,7 +44,7 @@ impl SettingsWindow {
         widgets::group(ui, |ui| {
             if reachable.is_some() && roots.is_empty() {
                 widgets::group_section(ui, |ui| {
-                    widgets::muted(ui, "No folders are indexed yet.");
+                    widgets::muted(ui, "No folders indexed yet.");
                 });
             }
             for root in &roots {
@@ -106,7 +106,7 @@ impl SettingsWindow {
                                 widgets::small(ui, "Checking…");
                             } else {
                                 if of(ui.add_enabled(!indexing, Button::ghost("Re-index").small()))
-                                    .on_hover_text("Scan for changes missed by the file watcher")
+                                    .on_hover_text("Scan for missed changes")
                                     .clicked()
                                 {
                                     self.link.send(Request::Reindex(root.clone()));
@@ -141,7 +141,7 @@ impl SettingsWindow {
         widgets::group(ui, |ui| {
             if self.config.exclude.is_empty() {
                 widgets::group_section(ui, |ui| {
-                    widgets::muted(ui, "No folders are excluded.");
+                    widgets::muted(ui, "No folders excluded.");
                 });
             }
             for (i, entry) in self.config.exclude.iter().enumerate() {

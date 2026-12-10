@@ -121,7 +121,7 @@ fn install_launcher() -> Result<PathBuf> {
 pub(crate) fn launcher_entry(n: &Names, exec: &str, search: Option<&str>) -> String {
     let mut entry = format!(
         "[Desktop Entry]\nType=Application\nName=vinoSearch\n\
-         Comment=Semantic file search on the NPU\nIcon={}\nExec={exec}\n\
+         Comment=Search local files by content\nIcon={}\nExec={exec}\n\
          StartupWMClass={}\nCategories=Utility;Settings;\nTerminal=false\n",
         n.icon, n.app_id
     );
@@ -181,7 +181,7 @@ pub(crate) fn gnome_provider(n: &Names) -> String {
 
 pub(crate) fn krunner_plugin(n: &Names) -> String {
     format!(
-        "[Desktop Entry]\nName=vinoSearch\nComment=Semantic file search on the NPU\n\
+        "[Desktop Entry]\nName=vinoSearch\nComment=Search local files by content\n\
          X-KDE-ServiceTypes=Plasma/Runner\nType=Service\nIcon={}\n\
          X-KDE-PluginInfo-Name={}\nX-KDE-PluginInfo-EnabledByDefault=true\n\
          X-Plasma-API=DBus\nX-Plasma-DBusRunner-Service={}\nX-Plasma-DBusRunner-Path={OBJECT}\n\
@@ -215,7 +215,7 @@ fn install_gnome() -> Result<()> {
     let launcher = install_launcher()?;
     fs::write(&g.environment, data_dirs_line(xdg))?;
     println!(
-        "wrote {}\nwrote {}\nwrote {} (GNOME Shell search: from the next login)",
+        "wrote {}\nwrote {}\nwrote {} (GNOME Shell search applies on next login)",
         g.provider.display(),
         launcher.display(),
         g.environment.display()
@@ -344,8 +344,8 @@ pub fn install(
     let places = current_places();
     if places.is_empty() {
         println!(
-            "no KRunner or GNOME Shell in this session ({}): search with `vinosearch menu`, \
-             bound to a key; `vinosearch integrate kde|gnome` adds either anyway",
+            "No KRunner or GNOME Shell detected ({}). Use `vinosearch menu` or run \
+             `vinosearch integrate kde|gnome`.",
             std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
         );
     }

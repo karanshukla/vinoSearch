@@ -202,9 +202,7 @@ fn confirm(paths: &[PathBuf], s: &Settings, yes: bool) -> Result<bool> {
                 );
             }
         }
-        eprintln!(
-            "Leave one out with `exclude` in config.toml or the settings window's Folders page."
-        );
+        eprintln!("Exclude folders in config.toml or the settings window.");
         print_rates_note(&s.device);
     }
     let line = match ests.as_slice() {
