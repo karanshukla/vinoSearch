@@ -1,4 +1,4 @@
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::control::Walk;
 use crate::window::{

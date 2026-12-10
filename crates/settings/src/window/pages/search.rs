@@ -1,4 +1,4 @@
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::window::{
     AppPicker, Button, ChipKind, Column, DEFAULT_CODE_MIN_SCORE, DEFAULT_IMAGE_EXTENSIONS,

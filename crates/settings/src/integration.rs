@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui;
+use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::names;
 use vinosearch_shared::sandbox;
 

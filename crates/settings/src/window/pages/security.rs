@@ -1,4 +1,4 @@
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::window::{
     Button, ChipKind, Confirm, Icon, Request, Row, SettingsWindow, Status, Tone, a11y, seal, theme,

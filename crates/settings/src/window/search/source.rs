@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use eframe::egui;
+use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::{self, results, status};
 use zbus::{OwnedVariant, Variant};
 

@@ -1,4 +1,4 @@
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::window::{
     Arc, Button, ChipKind, Column, RichText, Row, SettingsWindow, a11y, integration, widgets,
