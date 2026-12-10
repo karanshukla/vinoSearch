@@ -72,6 +72,8 @@ Images and scanned PDFs are read with PaddleOCR's PP-OCRv6 small detector and re
 
 Detected text regions are deskewed to match text slope before recognition, and extracted text is stored as document chunks attached to the file. Scanned PDFs are rendered with `pdftoppm` inside the sandboxed extractor; PDFs with an embedded text layer are parsed directly. Run `vinosearch read-text <image or PDF>` to inspect extracted OCR text.
 
+In a PDF with a text layer, pages with no text that draw an image, and pages whose text doesn't decode, are OCR'd and merged in page order; blank pages are skipped ([#271](https://github.com/karanshukla/vinoSearch/issues/271)). OCR output is cached in the index by content hash, page and OCR model, so a re-index or an interrupted scan reads no page twice. Entries no file holds are dropped after 30 days unused ([#272](https://github.com/karanshukla/vinoSearch/issues/272)).
+
 ## Keeping the index current
 
 Indexed roots are watched with `inotify` using one non-recursive watch per visited directory so skipped trees (`target/`, `node_modules/`, hidden folders) consume no watches. File edits index shortly after writes settle.

@@ -80,3 +80,25 @@ fn a_document_over_the_size_cap_is_refused() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("bytes"));
 }
+
+#[test]
+fn a_pdf_scan_comes_back_with_its_page_numbers() {
+    // One page drawing a 1x1 image and no text: a scan.
+    let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n\
+4 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x00\nendstream\nendobj\n\
+5 0 obj\n<< /Length 10 >>\nstream\n/Im1 Do Q\n\nendstream\nendobj\n\
+trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let out = extract("/x/scan.pdf", pdf);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        out,
+        serde_json::json!({ "parts": 1, "chunks": [], "scanned": [1] })
+    );
+}

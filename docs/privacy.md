@@ -7,7 +7,7 @@ nav_order: 5
 
 The only network requests vinoSearch makes are for downloading models and the OpenVINO runtime, with every model file verified against a pinned SHA-256 checksum. Indexing and search run locally.
 
-The index is stored in SQLite at `~/.local/share/vinosearch/index.sqlite`, restricted to your user. Because vector embeddings can be partially inverted back to source text, treat the index with the same sensitivity as the indexed files.
+The index is stored in SQLite at `~/.local/share/vinosearch/index.sqlite`, restricted to your user. Because vector embeddings can be partially inverted back to source text, treat the index with the same sensitivity as the indexed files. It also caches the text OCR read from images and scanned pages, which can outlive a deleted file by up to 30 days.
 
 ## Encryption at rest
 

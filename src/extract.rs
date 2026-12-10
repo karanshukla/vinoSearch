@@ -44,6 +44,10 @@ pub const PART_CHUNKS: usize = 3;
 pub struct Extract {
     pub parts: usize,
     pub chunks: Vec<(usize, String)>,
+    /// A PDF's pages in this run with no text to take but something OCR may
+    /// read: a picture of a page, or text in a font that won't decode. Numbered from 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scanned: Vec<usize>,
 }
 
 pub type Parser = fn(&Path, &[u8], usize, usize) -> Result<Extract>;
@@ -247,9 +251,14 @@ pub fn select(chunks: Vec<(usize, String)>, paged: bool, from: usize, count: usi
             .into_iter()
             .filter(|(n, _)| (from + 1..=end).contains(n))
             .collect();
-        return Extract { parts, chunks };
+        return Extract {
+            parts,
+            chunks,
+            ..Extract::default()
+        };
     }
     Extract {
+        scanned: Vec::new(),
         parts: chunks.len().div_ceil(PART_CHUNKS),
         chunks: chunks
             .into_iter()
@@ -625,7 +634,7 @@ fn xml_text(xml: &str, tags: &Tags) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::pdf::*;
     use super::*;
     use std::io::Write;
@@ -805,6 +814,112 @@ mod tests {
         let mut out = Vec::new();
         doc.save_to(&mut out).unwrap();
         out
+    }
+
+    enum Page {
+        Text(&'static str),
+        Image,
+        ImageInForm,
+        Blank,
+    }
+
+    /// One page per entry: typed text, a full-page image (as a scan is), an image drawn
+    /// through a form XObject, or nothing.
+    fn mixed_pdf(pages: &[Page]) -> Vec<u8> {
+        use lopdf::{Document, Object, Stream, dictionary};
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let image = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![0, 255, 255, 0],
+        ));
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Im1" => image } },
+            },
+            b"/Im1 Do".to_vec(),
+        ));
+        let kids: Vec<Object> = pages
+            .iter()
+            .map(|page| {
+                let (content, resources) = match page {
+                    Page::Text(t) => (
+                        format!("BT /F1 12 Tf 72 720 Td ({t}) Tj ET"),
+                        dictionary! { "Font" => dictionary! { "F1" => font } },
+                    ),
+                    Page::Image => (
+                        "q 612 0 0 792 0 0 cm /Im1 Do Q".to_owned(),
+                        dictionary! { "XObject" => dictionary! { "Im1" => image } },
+                    ),
+                    Page::ImageInForm => (
+                        "q 612 0 0 792 0 0 cm /Fm1 Do Q".to_owned(),
+                        dictionary! { "XObject" => dictionary! { "Fm1" => form } },
+                    ),
+                    Page::Blank => (String::new(), dictionary! {}),
+                };
+                let content = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+                doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "Contents" => content,
+                    "Resources" => resources,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                })
+                .into()
+            })
+            .collect();
+        let count = kids.len() as i64;
+        doc.objects.insert(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }.into(),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    pub(crate) fn scanned_appendix_pdf() -> Vec<u8> {
+        mixed_pdf(&[
+            Page::Text("The typed report starts here"),
+            Page::Image,
+            Page::Blank,
+            Page::ImageInForm,
+            Page::Text("The typed report ends here"),
+        ])
+    }
+
+    #[test]
+    fn pages_with_an_image_and_no_text_are_listed_as_scanned() {
+        let run = parts(Path::new("a.pdf"), &scanned_appendix_pdf(), 0, 30).unwrap();
+        let numbers: Vec<usize> = run.chunks.iter().map(|(n, _)| *n).collect();
+        assert_eq!(numbers, [1, 5]);
+        assert_eq!(run.scanned, [2, 4], "a blank page isn't OCR'd");
+        let later = parts(Path::new("a.pdf"), &scanned_appendix_pdf(), 3, 30).unwrap();
+        assert_eq!(later.scanned, [4], "numbered in the document, not the run");
+    }
+
+    #[test]
+    fn a_page_whose_text_does_not_decode_is_listed_as_scanned() {
+        let pdf = mixed_pdf(&[Page::Text("#$%&!#$%&!#$%&! a"), Page::Text("plain words")]);
+        let run = parts(Path::new("a.pdf"), &pdf, 0, 30).unwrap();
+        assert_eq!(run.scanned, [1]);
+        assert_eq!(run.chunks.len(), 1);
+    }
+
+    #[test]
+    fn other_formats_list_no_scanned_pages() {
+        let run = parts(Path::new("a.csv"), b"a,b\n1,2\n", 0, 30).unwrap();
+        assert!(run.scanned.is_empty());
     }
 
     fn seven_page_pdf() -> Vec<u8> {
