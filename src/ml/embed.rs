@@ -868,6 +868,10 @@ pub(crate) struct FakeEmbed {
     pub no_media_models: bool,
     pub audio_fails: bool,
     pub on_document: Option<OnDocument>,
+    /// What OCR reads in any image, one line; None is no OCR model.
+    pub reads: Option<String>,
+    /// Images OCR'd.
+    pub ocr_reads: usize,
 }
 
 #[cfg(test)]
@@ -923,11 +927,12 @@ impl Embed for FakeEmbed {
     }
 
     fn can_read_text(&self) -> bool {
-        false
+        self.reads.is_some()
     }
 
     fn read_text(&mut self, _img: &image::RgbImage) -> Result<Vec<String>> {
-        Ok(Vec::new())
+        self.ocr_reads += 1;
+        Ok(self.reads.iter().cloned().collect())
     }
 
     fn query_for(&mut self, text: &str, _kinds: &[crate::index::Kind]) -> Result<Vec<f32>> {
