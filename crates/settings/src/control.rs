@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui;
+use vino_ui::eframe::egui;
 use vinosearch_shared::dbus::{self, status};
 use zbus::{OwnedVariant, Variant};
 

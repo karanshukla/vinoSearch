@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::accesskit::Role;
-use eframe::egui::{Theme, accesskit};
-use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::{Harness, Node};
+use vino_ui::eframe::egui::accesskit::Role;
+use vino_ui::eframe::egui::{Theme, accesskit};
+use vino_ui::egui_kittest::kittest::{NodeT, Queryable};
+use vino_ui::egui_kittest::{Harness, Node};
 
 use super::*;
 

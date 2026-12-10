@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::a11y;
+use vino_ui::eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::icons::{self, Icon};
 use vino_ui::theme;
 use vino_ui::widgets::{self, Button, ChipKind, Column, Row, Tone};
@@ -556,8 +556,8 @@ fn slider<N: egui::emath::Numeric>(
     bar | number
 }
 
-impl eframe::App for SettingsWindow {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+impl vino_ui::eframe::App for SettingsWindow {
+    fn on_exit(&mut self, _gl: Option<&vino_ui::eframe::glow::Context>) {
         if self.idle_dirty {
             self.save_config();
         }
@@ -567,7 +567,7 @@ impl eframe::App for SettingsWindow {
         vino_ui::input::faster_touchpad(raw);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut vino_ui::eframe::Frame) {
         self.show(ui);
         if self.app_title_bar {
             vino_ui::window::edges(ui);
@@ -833,7 +833,7 @@ impl SettingsWindow {
 pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
     let page = page.and_then(Page::parse);
     let app_title_bar = vino_ui::window::app_title_bar();
-    let options = eframe::NativeOptions {
+    let options = vino_ui::eframe::NativeOptions {
         viewport: vino_ui::window::viewport(
             egui::ViewportBuilder::default()
                 .with_title(TITLE)
@@ -845,7 +845,7 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
         glow_options: without_vsync(),
         ..Default::default()
     };
-    let result = eframe::run_native(
+    let result = vino_ui::eframe::run_native(
         TITLE,
         options,
         Box::new(|cc| {
@@ -866,8 +866,8 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
 
 /// With vsync, a swap waits on a frame callback KWin holds back from a window
 /// it considers hidden, and the window stops answering pings.
-fn without_vsync() -> eframe::egui_glow::GlowConfiguration {
-    eframe::egui_glow::GlowConfiguration {
+fn without_vsync() -> vino_ui::eframe::egui_glow::GlowConfiguration {
+    vino_ui::eframe::egui_glow::GlowConfiguration {
         vsync: false,
         ..Default::default()
     }

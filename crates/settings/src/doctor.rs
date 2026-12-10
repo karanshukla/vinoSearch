@@ -5,7 +5,7 @@
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::integration::vinosearch;
 

@@ -1,4 +1,4 @@
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::window::{
     Button, ChipKind, Column, Confirm, DEFAULT_DEVICE, DEFAULT_IDLE_UNLOAD_MINUTES,

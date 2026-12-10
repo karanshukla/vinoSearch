@@ -9,8 +9,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::a11y::for_what;
+use vino_ui::eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::icons::{self, Icon};
 use vino_ui::theme;
 use vino_ui::widgets::{self, Button};

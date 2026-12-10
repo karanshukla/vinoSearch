@@ -1,4 +1,4 @@
-use eframe::egui;
+use vino_ui::eframe::egui;
 
 use crate::window::{
     Align, Button, ChipKind, Column, LARGEST, LEGEND_SWATCH, Layout, Path, PathBuf, Request,
