@@ -13,7 +13,7 @@ nav_order: 3
 Queries require at least 3 characters. Pressing `Enter` opens the matched file at its location:
 
 - Text files open at the matching line in your configured or default editor.
-- PDFs open at the matching page in Okular, Evince, Papers, or Zathura.
+- PDFs open at the matching page in Okular, Evince, Atril, Xreader, Papers, Zathura, qpdfview, MuPDF, or the PDF viewer of Firefox or a Chromium-family browser (Chrome, Chromium, Brave, Edge, Vivaldi).
 - Audio and video files play from the matching timestamp in mpv, VLC, or Celluloid.
 - vinoWhisper sessions created from an indexed recording play that recording from the matched timestamp; choose **Open transcript** to open the text instead.
 - Other file types and players without a start-time flag (Haruna, Totem, Showtime) open at the beginning.
