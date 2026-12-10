@@ -19,20 +19,20 @@ use std::process::ExitCode;
 use std::time::Instant;
 use vinosearch_shared::config;
 
-/// Semantic file search, run on the NPU.
+/// Search local files by content.
 #[derive(Parser)]
 #[command(version = vinosearch_shared::version::VERSION)]
 struct Cli {
-    /// ovfetch prefix holding the OpenVINO runtime [default: ~/.local/lib/vinosearch/openvino]
+    /// OpenVINO runtime directory [default: ~/.local/lib/vinosearch/openvino]
     #[arg(long, global = true, env = "VINOSEARCH_OPENVINO_DIR")]
     openvino_dir: Option<PathBuf>,
     /// Settings file [default: ~/.config/vinosearch/config.toml]
     #[arg(long, global = true, env = "VINOSEARCH_CONFIG")]
     config: Option<PathBuf>,
-    /// Device the model runs on [default: config, else the first of NPU, GPU and CPU found]
+    /// Inference device (NPU, GPU, or CPU) [default: config, or first available]
     #[arg(long, global = true)]
     device: Option<String>,
-    /// Free the model after this many minutes without a query; 0 keeps it loaded [default: config, else 5]
+    /// Unload the model after idle minutes; 0 keeps it loaded [default: config, else 5]
     #[arg(long, global = true, env = "VINOSEARCH_IDLE_UNLOAD_MINUTES")]
     idle_unload_minutes: Option<f64>,
     #[command(subcommand)]
@@ -41,62 +41,50 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check the NPU, its driver, and the OpenVINO runtime, then compile and run a probe model.
+    /// Check the NPU, driver, and OpenVINO runtime.
     Doctor,
-    /// Download the embedding model, checking every file against its pinned SHA-256.
+    /// Download required models (verified against pinned SHA-256).
     FetchModel,
-    /// Delete the downloaded models (text, vision, OCR and audio). A running service is asked
-    /// to, so it unloads them first. The index is kept; search needs fetch-model again.
+    /// Delete downloaded models (keeps the index).
     DeleteModel,
-    /// Index text files under each path. Unchanged files are skipped. Says first how long it
-    /// will take and, at a terminal, asks.
+    /// Index files under each path (skips unchanged files).
     Index {
         paths: Vec<PathBuf>,
-        /// Don't ask before indexing.
+        /// Skip confirmation prompt.
         #[arg(short, long)]
         yes: bool,
     },
-    /// Say how long indexing each path would take and how much index it would make, from a
-    /// walk that reads no file contents, and which subfolders take longest.
+    /// Estimate indexing time and size for each path.
     Estimate {
         paths: Vec<PathBuf>,
-        /// One JSON object per path, for the settings window.
+        /// Output JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Serve KRunner, GNOME Shell and the settings app over D-Bus, starting the service again
-    /// if it crashes, or install/remove the service.
+    /// Run or manage the background search service.
     Krunner {
-        /// Write the service files and the running desktop's search place (KRunner on Plasma,
-        /// GNOME Shell on GNOME, none on other desktops, both when there's no desktop session),
-        /// start the service (again, if it is running), then exit. `integrate` adds or removes
-        /// one.
+        /// Install the service, autostart, and desktop search integration.
         #[arg(long)]
         install: bool,
-        /// Stop the service and remove it and every search place, then exit.
+        /// Stop and remove the service and desktop search integrations.
         #[arg(long, conflicts_with = "install")]
         uninstall: bool,
-        /// Serve, without the parent that starts it again: what `krunner` runs.
+        /// Run the service worker directly (internal).
         #[arg(long, hide = true, conflicts_with_all = ["install", "uninstall"])]
         worker: bool,
     },
-    /// Turn one search place on (or off with --off): kde is KRunner and the Plasma launcher,
-    /// gnome is GNOME Shell's overview search, from the next login, menu is the search window
-    /// in the app menu.
+    /// Enable or disable a desktop search integration (kde, gnome, or menu).
     Integrate {
         place: install::Place,
-        /// Remove this place's files instead of writing them. The service stays.
+        /// Disable this integration (keeps the service).
         #[arg(long)]
         off: bool,
     },
-    /// Keep the index current: watch every indexed root and re-index changes.
+    /// Watch indexed folders and re-index changes in the foreground.
     Watch,
-    /// Search from a dmenu-style launcher (fuzzel, wofi, rofi, tofi, bemenu) and open the
-    /// pick, through the running service. For sway, Hyprland and other desktops without
-    /// KRunner or GNOME Shell: bind it to a key.
+    /// Search through a dmenu-style launcher (fuzzel, wofi, rofi, tofi, or bemenu).
     Menu {
-        /// A dmenu-style command to use instead (choices on stdin, the pick or typed text on
-        /// stdout), split on spaces [default: the first of fuzzel, wofi, rofi, tofi, bemenu found]
+        /// Custom dmenu-style launcher command [default: auto-detected]
         #[arg(long, env = "VINOSEARCH_LAUNCHER")]
         launcher: Option<String>,
     },
@@ -107,54 +95,44 @@ enum Command {
         #[arg(short, default_value_t = 10)]
         n: usize,
     },
-    /// Indexed images that look like one: an indexed image costs nothing to
-    /// encode, any other image one encode on the device.
+    /// Find indexed images visually similar to IMAGE.
     Similar {
         image: PathBuf,
         /// Number of results.
         #[arg(short, default_value_t = 10)]
         n: usize,
-        /// Leave out images scoring below this (cosine, -1 to 1). Image to
-        /// image scores sit well above text to image ones [default: none]
+        /// Minimum similarity score (-1 to 1) [default: none]
         #[arg(long)]
         min_score: Option<f32>,
     },
-    /// Index a testbed (scripts/make-testbed.sh) into a throwaway index, run
-    /// every query in the queries file through KRunner's search, and print
-    /// recall@1, recall@5 and MRR. Fails when one is below its threshold.
+    /// Evaluate search quality against a testbed directory.
     Eval {
         testbed: PathBuf,
-        /// Queries, expected files and thresholds.
+        /// Queries and thresholds file.
         #[arg(long, default_value = "evals/queries.toml")]
         queries: PathBuf,
-        /// Index the pictures too and run the image queries. Needs the vision
-        /// encoder (fetch-model with images on).
+        /// Include image queries (requires vision encoder).
         #[arg(long)]
         images: bool,
-        /// One JSON object instead of the table.
+        /// Output JSON.
         #[arg(long)]
         json: bool,
-        /// Encrypt the throwaway index (SQLCipher, a key held in memory), to
-        /// see what encryption costs.
+        /// Encrypt the temporary index in memory.
         #[arg(long)]
         encrypted: bool,
-        /// Lowest recall@1 that passes [default: the queries file's]
+        /// Minimum recall@1 threshold [default: from queries file]
         #[arg(long)]
         min_recall_at_1: Option<f64>,
-        /// Lowest recall@5 that passes [default: the queries file's]
+        /// Minimum recall@5 threshold [default: from queries file]
         #[arg(long)]
         min_recall_at_5: Option<f64>,
-        /// Lowest MRR that passes [default: the queries file's]
+        /// Minimum MRR threshold [default: from queries file]
         #[arg(long)]
         min_mrr: Option<f64>,
     },
-    /// Print the text OCR reads in an image, or a PDF's rendered pages, as
-    /// indexing reads it (#106).
+    /// Print OCR text extracted from an image or PDF.
     ReadText { path: PathBuf },
-    /// Parse the document on stdin as PATH's type and write the chunks of
-    /// parts FROM..FROM+COUNT (pages, say) to stdout as JSON, under memory
-    /// and CPU limits. The indexer runs this on itself for every document
-    /// (#84), a run of parts at a time (#108).
+    /// Extract document chunks as JSON (internal).
     #[command(hide = true)]
     Extract {
         path: PathBuf,
@@ -163,16 +141,14 @@ enum Command {
         #[arg(long, default_value_t = usize::MAX)]
         count: usize,
     },
-    /// Write the files the Flatpak exports (the app menu entry, icon, D-Bus
-    /// activation file and search places) under SHARE, for the manifest.
+    /// Write Flatpak export files under SHARE (internal).
     #[command(hide = true)]
     FlatpakExports {
         share: PathBuf,
         #[arg(long)]
         app_id: String,
     },
-    /// In the Flatpak: install release TAG's bundle [default: $VINO_UPDATE_TAG] and restart
-    /// the service on it. The settings window's Update button.
+    /// Install a Flatpak release update (internal).
     #[command(hide = true)]
     FlatpakUpdate { tag: Option<String> },
 }

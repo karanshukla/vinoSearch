@@ -56,7 +56,7 @@ impl SettingsWindow {
             let images_help = if s.is_some_and(|s| s.images_model_present) {
                 "Search photos by content and text."
             } else {
-                "Search photos by content and text (671 MB download)."
+                "Search photos by content and text (downloads vision model)."
             };
             Row::new("Images").help(images_help).show(ui, |ui, _| {
                 if widgets::switch(ui, &mut images, "Index images").changed() {
@@ -199,9 +199,9 @@ impl SettingsWindow {
             let media_help = if s.is_some_and(|s| s.media_model_present) {
                 "Audio and video, indexed on AC power."
             } else if s.is_some_and(|s| s.images_model_present) {
-                "Audio and video, indexed on AC power (295 MB download)."
+                "Audio and video, indexed on AC power (downloads audio model)."
             } else {
-                "Audio and video, indexed on AC power (966 MB download)."
+                "Audio and video, indexed on AC power (downloads audio and vision models)."
             };
             Row::new("Media").help(media_help).show(ui, |ui, _| {
                 let mut on = media;
