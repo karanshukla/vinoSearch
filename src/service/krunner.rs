@@ -443,7 +443,8 @@ impl Runner {
     async fn find(&self, query: String) -> Vec<Match> {
         let floors = Floors::load(&self.config);
         query.clone_into(&mut self.query.lock().unwrap());
-        let hits = search(&self.jobs, floors, query).await;
+        let mut hits = search(&self.jobs, floors, query).await;
+        opened_first(&self.db, &self.config, &mut hits);
         remember(&self.places, &hits);
         hits.into_iter()
             .map(|h| {
@@ -461,6 +462,7 @@ impl Runner {
             launch_settings(&["--search", &query]);
             return;
         }
+        record_open(&self.db, &self.config, &match_id);
         let place = self
             .places
             .lock()
@@ -508,7 +510,8 @@ impl Gnome {
         if index::scope(&query).0.trim().chars().count() < MIN_QUERY_CHARS {
             return Vec::new();
         }
-        let hits = search(&self.jobs, Floors::load(&self.config), query).await;
+        let mut hits = search(&self.jobs, Floors::load(&self.config), query).await;
+        opened_first(&self.db, &self.config, &mut hits);
         let ids = hits.iter().map(|h| h.path.clone()).collect();
         *self.last.lock().unwrap() = hits.into_iter().map(|h| (h.path.clone(), h)).collect();
         ids
@@ -560,6 +563,7 @@ impl Gnome {
 
     #[zbus(name = "ActivateResult")]
     fn activate(&self, id: String, _terms: Vec<String>, _timestamp: u32) {
+        record_open(&self.db, &self.config, &id);
         let at = self.last.lock().unwrap().get(&id).and_then(at);
         open_or_play(&self.db, &self.config, &id, at);
     }
@@ -1144,22 +1148,13 @@ fn disk_bytes(path: &Path) -> u64 {
 /// below the best of the others, results::far_below), then code (only on its own,
 /// for `code:`). Near-duplicate images are one result.
 pub(crate) fn per_file(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
-    const IMAGES: usize = 4;
     let mut seen = HashSet::new();
     let mut groups: [Vec<Hit>; 6] = Default::default();
     for h in hits {
         if h.score < floors.of(&h) || !seen.insert(h.path.clone()) {
             continue;
         }
-        let group = &mut groups[match h.kind {
-            Kind::Text => 0,
-            Kind::Document => 1,
-            Kind::Session => 2,
-            Kind::Media => 3,
-            Kind::Image => IMAGES,
-            Kind::Code => 5,
-        }];
-        group.push(h);
+        groups[group(h.kind)].push(h);
     }
     // Before the cut, so a burst folded into one leaves room for others.
     groups[IMAGES] = crate::search::dupes::collapse(std::mem::take(&mut groups[IMAGES]));
@@ -1169,6 +1164,74 @@ pub(crate) fn per_file(hits: Vec<Hit>, floors: Floors) -> Vec<Hit> {
     let mut kept = groups.into_iter().flatten().collect();
     crate::search::results::drop_far_below(&mut kept);
     kept
+}
+
+const IMAGES: usize = 4;
+
+/// Where a kind's results are listed: text, documents, sessions, media, images, code.
+fn group(kind: Kind) -> usize {
+    match kind {
+        Kind::Text => 0,
+        Kind::Document => 1,
+        Kind::Session => 2,
+        Kind::Media => 3,
+        Kind::Image => IMAGES,
+        Kind::Code => 5,
+    }
+}
+
+/// Raises the files opened from results before by `index::opened`'s bonus and
+/// puts each kind's results back in score order (#273). After `per_file`, so a
+/// file below its kind's `min_score` isn't lifted over it. With `rank_opened`
+/// off, forgets instead (pinned by `tests::opened_files_come_first_within_their_kind`).
+fn opened_first(db: &Db, config: &Path, hits: &mut [Hit]) {
+    let on = Config::load(config).is_ok_and(|c| c.rank_opened());
+    let result = db.lock().and_then(|conn| {
+        if !on {
+            return index::opened::forget(&conn).map(|()| Default::default());
+        }
+        index::opened::bonuses(
+            &conn,
+            hits.iter().map(|h| h.path.as_str()),
+            index::opened::now(),
+        )
+    });
+    match result {
+        Ok(bonuses) => boost(hits, &bonuses),
+        Err(e) => eprintln!("opened files: {e:#}"),
+    }
+}
+
+fn boost(hits: &mut [Hit], bonuses: &HashMap<String, f32>) {
+    if bonuses.is_empty() {
+        return;
+    }
+    for h in hits.iter_mut() {
+        if let Some(b) = bonuses.get(&h.path) {
+            h.score = (h.score + b).min(1.0);
+        }
+    }
+    hits.sort_by(|a, b| {
+        group(a.kind)
+            .cmp(&group(b.kind))
+            .then(b.score.total_cmp(&a.score))
+    });
+}
+
+/// `id` was opened from a result, when it is an indexed file and `rank_opened` is on.
+fn record_open(db: &Db, config: &Path, id: &str) {
+    if !Config::load(config).is_ok_and(|c| c.rank_opened()) {
+        return;
+    }
+    let done = db.lock().and_then(|conn| {
+        if !index::is_indexed(&conn, id)? {
+            return Ok(());
+        }
+        index::opened::record(&conn, id, index::opened::now())
+    });
+    if let Err(e) = done {
+        eprintln!("recording {id} as opened: {e:#}");
+    }
 }
 
 /// A runner that stopped before owning the bus name exits with start::NOT_STARTED so `krunner`
@@ -1331,6 +1394,28 @@ fn runner_owned() -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opened_files_come_first_within_their_kind() {
+        let mut hits = vec![
+            hit(Kind::Text, 0.80, "/a.md"),
+            hit(Kind::Text, 0.79, "/opened.md"),
+            hit(Kind::Text, 0.60, "/far.md"),
+            hit(Kind::Image, 0.70, "/b.jpg"),
+        ];
+        let bonuses = HashMap::from([
+            ("/opened.md".to_owned(), 0.02),
+            ("/far.md".to_owned(), index::opened::MAX_BOOST),
+            ("/b.jpg".to_owned(), index::opened::MAX_BOOST),
+        ]);
+        boost(&mut hits, &bonuses);
+        let order: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(
+            order,
+            ["/opened.md", "/a.md", "/far.md", "/b.jpg"],
+            "a near tie flips, a far match stays behind, kinds keep their order"
+        );
+    }
 
     fn hit(kind: Kind, score: f32, path: &str) -> Hit {
         Hit {

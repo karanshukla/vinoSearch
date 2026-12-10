@@ -21,6 +21,7 @@ device = "NPU"
 idle_unload_minutes = 5     # unload the model after this many idle minutes; 0 keeps it loaded
 editor = "code"             # opens text results at their line [default: system default]; or "org.kde.kate.desktop", or "foot -e nvim +{line} {file}"
 player = "mpv"              # plays media results at their timestamp (mpv, vlc, or celluloid) [default: system default]; or "mpv --start={seconds} {file}"
+rank_opened = true          # list files opened from results higher among near ties; false forgets them [default: true]
 
 [formats.text]
 min_score = 0.65            # lower values return more, looser matches
