@@ -12,10 +12,10 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
-use vino_ui::eframe::egui;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use md5::{Digest, Md5};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
+use vino_ui::eframe::egui;
 use vinosearch_shared::limits::{MAX_DECODED_BYTES, MAX_IMAGE_BYTES};
 
 /// Longest side of a thumbnail decoded here: the cache's "large".
@@ -348,8 +348,8 @@ mod tests {
         )
         .unwrap();
         let image = load(Some(&cache), &photo).unwrap();
-        assert_eq!(image.size, [128, 85]);
-        assert_eq!(image.pixels[0], egui::Color32::from_rgb(0, 0, 200));
+        assert_eq!(image.size(), [128, 85]);
+        assert_eq!(image.pixels()[0], egui::Color32::from_rgb(0, 0, 200));
 
         std::fs::write(
             &thumb,
@@ -358,11 +358,11 @@ mod tests {
         .unwrap();
         let image = load(Some(&cache), &photo).unwrap();
         assert_eq!(
-            image.size,
+            image.size(),
             [256, 171],
             "a stale one: the photo is decoded instead"
         );
-        assert_eq!(image.pixels[0], egui::Color32::from_rgb(200, 0, 0));
+        assert_eq!(image.pixels()[0], egui::Color32::from_rgb(200, 0, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

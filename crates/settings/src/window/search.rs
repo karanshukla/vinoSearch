@@ -13,8 +13,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use vino_ui::eframe::egui::{self, Align, Color32, FontId, Key, Layout, Modifiers, RichText, Sense};
 use vino_ui::a11y;
+use vino_ui::eframe::egui::{
+    self, Align, Color32, FontId, Key, Layout, Modifiers, RichText, Sense,
+};
 use vino_ui::file_tile::{self, Format};
 use vino_ui::icons::{self, Icon};
 use vino_ui::logo;

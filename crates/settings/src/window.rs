@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use vino_ui::eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::a11y;
+use vino_ui::eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::icons::{self, Icon};
 use vino_ui::theme;
 use vino_ui::widgets::{self, Button, ChipKind, Column, Row, Tone};
