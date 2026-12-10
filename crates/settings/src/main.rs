@@ -10,14 +10,11 @@ mod window;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-vinosearch-settings: the vinoSearch settings window
+vinosearch-settings: vinoSearch settings and search window
 
 Usage: vinosearch-settings [--page index|folders|search|model|hardware|integration]
        vinosearch-settings --search [QUERY]
        vinosearch-settings --version
-
---search opens the search window, searching QUERY if given (its words
-need no quotes).
 ";
 
 fn main() -> ExitCode {

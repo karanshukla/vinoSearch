@@ -1172,7 +1172,7 @@ fn download_sizes_hide_when_models_are_present() {
         s.media_model_present = false;
     }
     let h = harness(w, WIDE, Theme::Light);
-    h.get_by_label("Audio and video, indexed on AC power (295 MB download).");
+    h.get_by_label("Audio and video, indexed on AC power (downloads audio model).");
 
     let (w, _requests) = window(Page::Search, "dl-neither");
     if let Some(Ok(s)) = &mut w.link.shared.lock().unwrap().status {
@@ -1180,8 +1180,8 @@ fn download_sizes_hide_when_models_are_present() {
         s.media_model_present = false;
     }
     let h = harness(w, WIDE, Theme::Light);
-    h.get_by_label("Search photos by content and text (671 MB download).");
-    h.get_by_label("Audio and video, indexed on AC power (966 MB download).");
+    h.get_by_label("Search photos by content and text (downloads vision model).");
+    h.get_by_label("Audio and video, indexed on AC power (downloads audio and vision models).");
 }
 
 #[test]

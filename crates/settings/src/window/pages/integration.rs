@@ -94,7 +94,7 @@ impl SettingsWindow {
                             "Similar photos",
                             "vinosearch similar ~/Pictures/IMG_2041.jpg",
                         ),
-                        ("Check the NPU", "vinosearch doctor"),
+                        ("Check hardware", "vinosearch doctor"),
                     ] {
                         Row::new(what).show(ui, |ui, _| {
                             widgets::mono(ui, command);
