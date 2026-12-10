@@ -350,6 +350,19 @@ impl SettingsWindow {
             );
         });
 
+        widgets::group_label(ui, "Ranking");
+        widgets::group(ui, |ui| {
+            Row::new("Opened files first")
+                .help("Lists files you opened from results higher. Off forgets them.")
+                .show(ui, |ui, _| {
+                    let mut on = self.config.rank_opened();
+                    if widgets::switch(ui, &mut on, "Opened files first").changed() {
+                        self.config.rank_opened = (!on).then_some(false);
+                        changed = true;
+                    }
+                });
+        });
+
         widgets::group_label(ui, "Match threshold");
         widgets::group(ui, |ui| {
             let text = self.config.formats.text.min_score;

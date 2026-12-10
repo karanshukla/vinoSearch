@@ -87,6 +87,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     add_column(&conn, "partial", "media INTEGER NOT NULL DEFAULT 0")?;
     add_column(&conn, "partial", "tries INTEGER NOT NULL DEFAULT 0")?;
     crate::index::ocr_cache::create(&conn)?;
+    crate::index::opened::create(&conn)?;
     crate::index::ocr_cache::prune(&conn)?;
     hand_over(&conn)?;
     words_table(&conn)?;

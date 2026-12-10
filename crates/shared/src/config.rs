@@ -10,6 +10,7 @@
 //! index_on_battery = true
 //! editor = "code"
 //! player = "mpv --start={seconds} {file}"
+//! rank_opened = true
 //!
 //! [formats.text]
 //! min_score = 0.65
@@ -141,6 +142,10 @@ pub struct Config {
     /// run without a shell [default: the default app for the file's type].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player: Option<String>,
+    /// Among results that match about equally well, list files opened from
+    /// vinoSearch before first. Off forgets what was opened [default: true].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank_opened: Option<bool>,
     pub formats: Formats,
     pub encryption: Encryption,
 }
@@ -265,6 +270,7 @@ impl Default for Config {
             index_on_battery: None,
             editor: None,
             player: None,
+            rank_opened: None,
             formats: Formats::default(),
             encryption: Encryption::default(),
         }
@@ -425,6 +431,10 @@ impl Config {
             Some(e) if !e.is_empty() => doc["editor"] = toml_edit::value(e),
             _ => drop(doc.remove("editor")),
         }
+        match self.rank_opened {
+            Some(on) => doc["rank_opened"] = toml_edit::value(on),
+            None => drop(doc.remove("rank_opened")),
+        }
         match self.player.as_deref().map(str::trim) {
             Some(p) if !p.is_empty() => doc["player"] = toml_edit::value(p),
             _ => drop(doc.remove("player")),
@@ -547,6 +557,10 @@ impl Config {
 
     pub fn index_on_battery(&self) -> bool {
         self.index_on_battery.unwrap_or(true)
+    }
+
+    pub fn rank_opened(&self) -> bool {
+        self.rank_opened.unwrap_or(true)
     }
 }
 
@@ -716,8 +730,11 @@ mod tests {
         assert_eq!(c.device, None);
         assert_eq!(c.index_busy_percent, None);
         assert!(c.index_on_battery());
+        assert!(c.rank_opened());
         let c: Config = toml::from_str("index_on_battery = false\n").unwrap();
         assert!(!c.index_on_battery());
+        let c: Config = toml::from_str("rank_opened = false\n").unwrap();
+        assert!(!c.rank_opened());
         let c: Config = toml::from_str("index_busy_percent = 25\n").unwrap();
         assert_eq!(index_share(c.index_busy_percent.unwrap()).unwrap(), 0.25);
         assert!(index_share(0).is_err());

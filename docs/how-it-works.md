@@ -66,6 +66,7 @@ Queries combine vector similarity and FTS5 lookups:
 - Identifier-like queries (digits, punctuation, all-caps) and fully quoted queries prioritize exact FTS5 matches first while keeping cosine-scale thresholds.
 - A plain word no chunk holds (`recieve`) is looked up again as the nearest indexed words (one or two edits, same first letter), so a typo keeps the boost. Numbers, identifiers and quoted words are never corrected, and this only runs when the query's words match nothing ([#274](https://github.com/karanshukla/vinoSearch/issues/274)).
 - Very common terms are skipped by FTS5, and query tokens are quoted so `AND`, `NEAR`, `*`, and `:` act as literal text.
+- Files opened from KRunner or GNOME Shell results rank higher among near ties ([#273](https://github.com/karanshukla/vinoSearch/issues/273)). Each open adds 1 to a weight that halves every 30 days; the bonus is `0.02 × log2(1 + weight)`, at most 0.05, added after the `min_score` cut so it never brings in a result that wouldn't show. Turn off with `rank_opened = false`, which forgets the record.
 
 ## OCR
 

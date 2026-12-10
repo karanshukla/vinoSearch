@@ -10,6 +10,7 @@ pub mod encryption;
 pub mod estimate;
 pub mod media;
 pub(crate) mod ocr_cache;
+pub mod opened;
 mod purge;
 mod query;
 mod schema;
