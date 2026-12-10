@@ -20,6 +20,17 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="16.0.0" date="2026-12-10">
+      <description>
+        <ul>
+          <li>Scanned pages in PDFs are read with OCR, and what OCR reads is cached</li>
+          <li>A misspelt word is looked up as the nearest indexed words</li>
+          <li>Files you opened from results come first among near ties</li>
+          <li>PDFs open at the matching page in Atril, Xreader, qpdfview, MuPDF and browsers</li>
+          <li>Shorter, plainer wording in the CLI and settings; egui 0.38 through vino-user-interface 0.7.0</li>
+        </ul>
+      </description>
+    </release>
     <release version="15.0.0" date="2026-12-05">
       <description>
         <ul>

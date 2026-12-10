@@ -4487,7 +4487,7 @@ dependencies = [
 
 [[package]]
 name = "vinosearch"
-version = "15.0.0"
+version = "16.0.0"
 dependencies = [
  "anyhow",
  "calamine",
@@ -4530,7 +4530,7 @@ dependencies = [
 
 [[package]]
 name = "vinosearch-settings"
-version = "15.0.0"
+version = "16.0.0"
 dependencies = [
  "anyhow",
  "futures-lite",
@@ -4546,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "vinosearch-shared"
-version = "15.0.0"
+version = "16.0.0"
 dependencies = [
  "anyhow",
  "configparser",
