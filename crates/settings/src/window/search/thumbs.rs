@@ -348,7 +348,7 @@ mod tests {
         )
         .unwrap();
         let image = load(Some(&cache), &photo).unwrap();
-        assert_eq!(image.size(), [128, 85]);
+        assert_eq!(image.resolution(), [128, 85]);
         assert_eq!(image.pixels()[0], egui::Color32::from_rgb(0, 0, 200));
 
         std::fs::write(
@@ -358,7 +358,7 @@ mod tests {
         .unwrap();
         let image = load(Some(&cache), &photo).unwrap();
         assert_eq!(
-            image.size(),
+            image.resolution(),
             [256, 171],
             "a stale one: the photo is decoded instead"
         );

@@ -681,7 +681,7 @@ impl SearchWindow {
         painter.rect_filled(picture, TILE_RADIUS, p.field);
         match self.thumbs.get(ui.ctx(), &f.path) {
             Thumb::Ready(texture) => {
-                let size = texture.size_vec2();
+                let size = texture.resolution_vec2();
                 let fit = (picture.size() / size).min_elem();
                 let at = egui::Rect::from_center_size(picture.center(), size * fit);
                 painter.image(
