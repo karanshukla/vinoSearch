@@ -63,10 +63,16 @@ impl At {
 enum Style {
     /// `--page N FILE`
     Okular,
-    /// `--page-index=N FILE` (Evince, Papers). `-p` is a page label.
+    /// `--page-index=N FILE` (Evince and its forks Atril and Xreader, Papers). `-p` is a page label.
     PageIndex,
     /// `-P N FILE`
     Zathura,
+    /// `FILE#N` (qpdfview)
+    HashPage,
+    /// `FILE N` (MuPDF)
+    PageAfterFile,
+    /// `file:///FILE#page=N`: the PDF viewers built into Firefox and Chromium-family browsers.
+    PageFragment,
     /// `--goto FILE:L`
     VsCode,
     /// `--line L FILE` (Kate, KWrite, JetBrains IDEs)
@@ -96,13 +102,36 @@ const JETBRAINS: &[&str] = &[
     "aqua",
 ];
 
+/// Browsers whose built-in PDF viewer takes `#page=N` (PDF Open Parameters).
+const BROWSERS: &[&str] = &[
+    "firefox",
+    "firefox-esr",
+    "firefox-bin",
+    "librewolf",
+    "chromium",
+    "chromium-browser",
+    "chrome",
+    "google-chrome",
+    "google-chrome-stable",
+    "brave",
+    "brave-browser",
+    "brave-browser-stable",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "vivaldi",
+    "vivaldi-stable",
+];
+
 fn style(program: &str) -> Option<Style> {
     let name = Path::new(program).file_name()?.to_str()?;
     let name = name.strip_suffix(".sh").unwrap_or(name);
     Some(match name {
         "okular" => Style::Okular,
-        "evince" | "papers" => Style::PageIndex,
+        "evince" | "atril" | "xreader" | "papers" => Style::PageIndex,
         "zathura" => Style::Zathura,
+        "qpdfview" => Style::HashPage,
+        "mupdf" | "mupdf-gl" | "mupdf-x11" => Style::PageAfterFile,
+        n if BROWSERS.contains(&n) => Style::PageFragment,
         "code" | "code-oss" | "code-insiders" | "codium" | "vscodium" => Style::VsCode,
         "kate" | "kwrite" => Style::LineFlag,
         "gnome-text-editor" => Style::GnomeTextEditor,
@@ -119,6 +148,14 @@ fn args(style: Style, file: &Path, at: At) -> Option<Vec<String>> {
         (Style::Okular, At::Page(n)) => vec!["--page".into(), n.to_string(), f],
         (Style::PageIndex, At::Page(n)) => vec![format!("--page-index={n}"), f],
         (Style::Zathura, At::Page(n)) => vec!["-P".into(), n.to_string(), f],
+        (Style::HashPage, At::Page(n)) => vec![format!("{f}#{n}")],
+        (Style::PageAfterFile, At::Page(n)) => vec![f, n.to_string()],
+        (Style::PageFragment, At::Page(n)) => {
+            vec![format!(
+                "{}#page={n}",
+                crate::service::krunner::file_url(&f)
+            )]
+        }
         (Style::VsCode, At::Line(l)) => vec!["--goto".into(), format!("{f}:{l}")],
         (Style::LineFlag, At::Line(l)) => vec!["--line".into(), l.to_string(), f],
         (Style::GnomeTextEditor, At::Line(l)) => vec![f, format!("+{l}:1")],
@@ -252,8 +289,19 @@ fn app_argv(entry: &Entry, file: &Path, at: At) -> Option<Vec<String>> {
     if entry.terminal {
         return None;
     }
-    let a = args(style(&entry.exec[0])?, file, at)?;
+    let a = args(style(program(&entry.exec)?)?, file, at)?;
     Some(entry.exec.iter().cloned().chain(a).collect())
+}
+
+/// The program an `Exec` runs: its first word, past an `env VAR=value ...` prefix (Ubuntu's
+/// Firefox snap entry is `env BAMF_DESKTOP_FILE_HINT=... /snap/bin/firefox %u`).
+fn program(exec: &[String]) -> Option<&str> {
+    let mut words = exec.iter().map(String::as_str);
+    let first = words.next()?;
+    if Path::new(first).file_name()? != "env" {
+        return Some(first);
+    }
+    words.find(|w| !w.contains('=') && !w.starts_with('-'))
 }
 
 fn find_entry(id: &str) -> Option<Entry> {
@@ -846,6 +894,48 @@ mod tests {
             argv(&entry("/usr/bin/zathura %U"), "/a.pdf", at).unwrap(),
             ["/usr/bin/zathura", "-P", "47", "/a.pdf"]
         );
+        for viewer in ["atril", "xreader"] {
+            assert_eq!(
+                argv(&entry(&format!("{viewer} %U")), "/a.pdf", at).unwrap(),
+                [viewer, "--page-index=47", "/a.pdf"]
+            );
+        }
+        assert_eq!(
+            argv(&entry("qpdfview --unique %F"), "/d/a b.pdf", at).unwrap(),
+            ["qpdfview", "--unique", "/d/a b.pdf#47"]
+        );
+        assert_eq!(
+            argv(&entry("mupdf %f"), "/a.pdf", at).unwrap(),
+            ["mupdf", "/a.pdf", "47"]
+        );
+    }
+
+    #[test]
+    fn browsers_open_a_pdf_at_the_page_through_its_url() {
+        let at = At::Page(47);
+        assert_eq!(
+            argv(
+                &entry("/usr/lib/firefox/firefox %u"),
+                "/d/My #1 50%.pdf",
+                at
+            )
+            .unwrap(),
+            [
+                "/usr/lib/firefox/firefox",
+                "file:///d/My%20%231%2050%25.pdf#page=47"
+            ]
+        );
+        assert_eq!(
+            argv(&entry("/usr/bin/google-chrome-stable %U"), "/a.pdf", at).unwrap(),
+            ["/usr/bin/google-chrome-stable", "file:///a.pdf#page=47"]
+        );
+        let snap = "env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/\
+                    firefox_firefox.desktop /snap/bin/firefox %u";
+        assert_eq!(
+            argv(&entry(snap), "/a.pdf", at).unwrap().last().unwrap(),
+            "file:///a.pdf#page=47"
+        );
+        assert_eq!(argv(&entry("firefox %u"), "/a.rs", At::Line(3)), None);
     }
 
     #[test]
@@ -890,7 +980,11 @@ mod tests {
 
     #[test]
     fn unknown_apps_libreoffice_flatpaks_and_terminal_apps_fall_back_to_xdg_open() {
-        assert_eq!(argv(&entry("mupdf %f"), "/a.pdf", At::Page(3)), None);
+        assert_eq!(argv(&entry("xpdf %f"), "/a.pdf", At::Page(3)), None);
+        assert_eq!(
+            argv(&entry("env FOO=1 xpdf %f"), "/a.pdf", At::Page(3)),
+            None
+        );
         assert_eq!(
             argv(&entry("libreoffice --draw %U"), "/a.pdf", At::Page(3)),
             None

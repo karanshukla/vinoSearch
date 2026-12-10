@@ -310,7 +310,7 @@ pub(crate) fn relevance(h: &Hit, floors: Floors) -> f64 {
 }
 
 /// `path` as a percent-encoded file:// URL (RFC 8089) so `#`, `%`, `?` and spaces survive.
-fn file_url(path: &str) -> String {
+pub(crate) fn file_url(path: &str) -> String {
     format!("file://{}", utf8_percent_encode(path, FILE_URL_ESCAPED))
 }
 
