@@ -66,8 +66,3 @@ encoding_rs = "0.8"
 codepage = "0.1"
 zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1"] }
 systemd-journal-logger = "2.2.2"
-
-
-# Temporary: vinoUserInterface#54 until vino-user-interface 0.7.0 is on crates.io.
-[patch.crates-io]
-vino-user-interface = { git = "https://github.com/karanshukla/vinoUserInterface", branch = "claude/reexport-eframe" }

@@ -4475,7 +4475,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vino-user-interface"
 version = "0.7.0"
-source = "git+https://github.com/karanshukla/vinoUserInterface?branch=claude%2Freexport-eframe#bf6b58044954f3ce6718114ee9e3b6b955e9dc70"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a0993abb51a04f40ec99296d13dc485004b314366076277da2b347d3718b9af"
 dependencies = [
  "eframe",
  "egui",
