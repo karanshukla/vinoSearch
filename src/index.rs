@@ -9,6 +9,7 @@ pub mod code;
 pub mod encryption;
 pub mod estimate;
 pub mod media;
+pub(crate) mod ocr_cache;
 mod purge;
 mod query;
 mod schema;
@@ -765,8 +766,18 @@ fn document_chunks<E: Embed>(
     if scan {
         first = Extract {
             parts: 1,
-            chunks: scan_chunks(conn, emb, seen.path, &content.bytes, between)?,
+            chunks: scan_chunks(conn, emb, seen.path, content, between)?,
+            scanned: Vec::new(),
         };
+    } else {
+        add_scanned(
+            conn,
+            emb,
+            seen.path,
+            (&content.bytes, &content.hash),
+            &mut first,
+            between,
+        )?;
     }
     let vectors = embed_chunks(conn, emb, &title_of(seen.path), &first.chunks, between)?;
     Ok(ControlFlow::Continue(Chunked::all_of(
@@ -801,7 +812,7 @@ fn image_chunks<E: Embed>(
     let picture = emb.image(&pixels)?;
     drop(pixels);
     between(conn, emb)?;
-    let lines = emb.read_text(&img)?;
+    let lines = ocr_cache::read(conn, emb, &content.hash, 0, || Ok(&img))?;
     let lines = if crate::ml::ocr::text_size(&lines) >= crate::ml::ocr::MIN_IMAGE_TEXT {
         lines
     } else {
@@ -823,7 +834,11 @@ fn image_chunks<E: Embed>(
     kinds.extend(std::iter::repeat_n(Kind::Document, text.len()));
     chunks.extend(text);
     Ok(ControlFlow::Continue(Chunked {
-        first: Extract { parts: 1, chunks },
+        first: Extract {
+            parts: 1,
+            chunks,
+            scanned: Vec::new(),
+        },
         vectors,
         kinds,
     }))
@@ -867,17 +882,18 @@ fn is_scannable(path: &Path) -> bool {
 }
 
 /// A scanned PDF's pages OCR'd, a chunk each, up to `ocr::MAX_SCAN_PAGES`,
-/// never left in part. `ocr::SCAN_WALL` bounds poppler's rendering only. The
-/// first page that won't render ends the scan: a file that stalls one likely stalls all.
+/// never left in part.
 fn scan_chunks<E: Embed>(
     conn: &Connection,
     emb: &mut E,
     path: &Path,
-    bytes: &[u8],
+    content: &Content,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Vec<(usize, String)>> {
-    let mut render_deadline = std::time::Instant::now() + crate::ml::ocr::SCAN_WALL;
-    let pages = match crate::ml::ocr::pdf_pages(bytes, render_deadline) {
+    let pages = match crate::ml::ocr::pdf_pages(
+        &content.bytes,
+        std::time::Instant::now() + crate::ml::ocr::SCAN_WALL,
+    ) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("skip {}: {e:#}", path.display());
@@ -891,25 +907,84 @@ fn scan_chunks<E: Embed>(
             crate::ml::ocr::MAX_SCAN_PAGES
         );
     }
+    let all: Vec<usize> = (1..=pages).collect();
+    read_pages(
+        conn,
+        emb,
+        path,
+        (&content.bytes, &content.hash),
+        &all,
+        between,
+    )
+}
+
+/// `pages` of a PDF (from 1) OCR'd, a chunk each, those past
+/// `ocr::MAX_SCAN_PAGES` left out. `ocr::SCAN_WALL` bounds poppler's rendering
+/// only. The first page that won't render ends the run: a file that stalls one
+/// likely stalls all.
+fn read_pages<E: Embed>(
+    conn: &Connection,
+    emb: &mut E,
+    path: &Path,
+    (bytes, hash): (&[u8], &[u8]),
+    pages: &[usize],
+    between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
+) -> Result<Vec<(usize, String)>> {
+    let mut render_deadline = std::time::Instant::now() + crate::ml::ocr::SCAN_WALL;
     let mut out = Vec::new();
-    for page in 1..=pages.min(crate::ml::ocr::MAX_SCAN_PAGES) {
+    for &page in pages
+        .iter()
+        .filter(|&&p| p <= crate::ml::ocr::MAX_SCAN_PAGES)
+    {
         let started = std::time::Instant::now();
-        let img = match crate::ml::ocr::render_page(bytes, page, render_deadline) {
-            Ok(img) => img,
-            Err(e) => {
+        let (mut rendered, mut render_failed) = (None, false);
+        let lines = ocr_cache::read(conn, emb, hash, page, || {
+            let img = crate::ml::ocr::render_page(bytes, page, render_deadline);
+            match &img {
+                Ok(_) => rendered = Some(started.elapsed()),
+                Err(_) => render_failed = true,
+            }
+            img
+        });
+        let lines = match lines {
+            Ok(lines) => lines,
+            Err(e) if render_failed => {
                 eprintln!("{} page {page}: {e:#}; stopping there", path.display());
                 break;
             }
+            Err(e) => return Err(e),
         };
-        let rendered = started.elapsed();
-        let text = emb.read_text(&img)?.join("\n");
         between(conn, emb)?;
-        render_deadline += started.elapsed() - rendered;
+        if let Some(r) = rendered {
+            render_deadline += started.elapsed() - r;
+        }
+        let text = lines.join("\n");
         if !text.trim().is_empty() {
             out.push((page, text));
         }
     }
     Ok(out)
+}
+
+/// A run's `scanned` pages OCR'd into its chunks, in page order. Nothing to do
+/// for a run with none, a file that isn't a PDF, or without the OCR model (pinned by
+/// `tests::scanned_pages_in_a_typed_pdf_are_ocrd_in_page_order`,
+/// `tests::scanned_pages_wait_for_the_ocr_model`).
+fn add_scanned<E: Embed>(
+    conn: &Connection,
+    emb: &mut E,
+    path: &Path,
+    file: (&[u8], &[u8]),
+    run: &mut Extract,
+    between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
+) -> Result<()> {
+    if run.scanned.is_empty() || !is_scannable(path) || !emb.can_read_text() {
+        return Ok(());
+    }
+    let read = read_pages(conn, emb, path, file, &run.scanned, between)?;
+    run.chunks.extend(read);
+    run.chunks.sort_by_key(|(page, _)| *page);
+    Ok(())
 }
 
 fn title_of(path: &Path) -> String {
@@ -1087,14 +1162,18 @@ pub fn index_rest<E: Embed>(
     };
     let run = match kind {
         Kind::Document | Kind::Session => document_parts(path, &bytes, from, parser(kind)),
-        _ => match String::from_utf8(bytes) {
-            Ok(text) => Ok(text_parts(path, &text, from, PARTS_AT_ONCE)),
+        _ => match std::str::from_utf8(&bytes) {
+            Ok(text) => Ok(text_parts(path, text, from, PARTS_AT_ONCE)),
             Err(_) => return index_again(conn, emb, key, types, between).map(Some),
         },
     };
     let mut done = (from + PARTS_AT_ONCE).min(total);
     let mut chunks = match run {
-        Ok(run) => run.chunks,
+        Ok(mut run) => {
+            let hash = hash.as_deref().unwrap_or_default();
+            add_scanned(conn, emb, path, (&bytes, hash), &mut run, between)?;
+            run.chunks
+        }
         Err(e) => {
             eprintln!(
                 "{}: stopped at part {from} of {total}: {e:#}",
@@ -1405,6 +1484,60 @@ mod tests {
     use super::words::{Expression, WORDS_MAX_CHUNKS, expression, ranked};
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// The typed pages of a PDF from its text layer, its scanned ones from OCR,
+    /// in page order; OCR'd once, then from the cache. Skips without poppler.
+    #[test]
+    fn scanned_pages_in_a_typed_pdf_are_ocrd_in_page_order() {
+        if !crate::ml::ocr::poppler() {
+            eprintln!("skipped: no pdftoppm");
+            return;
+        }
+        let dir = Scratch::new("scanned-pages");
+        let conn = dir.db();
+        let mut emb = crate::ml::embed::FakeEmbed {
+            reads: Some("appendix table of figures".to_owned()),
+            ..Default::default()
+        };
+        let pdf = crate::extract::tests::scanned_appendix_pdf();
+        let path = Path::new("/r/report.pdf");
+        let read = |emb: &mut crate::ml::embed::FakeEmbed| {
+            let mut run = crate::extract::parts(path, &pdf, 0, PARTS_AT_ONCE).unwrap();
+            add_scanned(&conn, emb, path, (&pdf, b"hash"), &mut run, &mut |_, _| {
+                Ok(())
+            })
+            .unwrap();
+            run.chunks
+        };
+        let chunks = read(&mut emb);
+        let pages: Vec<usize> = chunks.iter().map(|(n, _)| *n).collect();
+        assert_eq!(pages, [1, 2, 4, 5]);
+        assert_eq!(chunks[1].1, "appendix table of figures");
+        assert_eq!(emb.ocr_reads, 2);
+        assert_eq!(read(&mut emb), chunks);
+        assert_eq!(emb.ocr_reads, 2, "read from the cache");
+    }
+
+    #[test]
+    fn scanned_pages_wait_for_the_ocr_model() {
+        let dir = Scratch::new("scanned-no-model");
+        let conn = dir.db();
+        let mut emb = crate::ml::embed::FakeEmbed::default();
+        let pdf = crate::extract::tests::scanned_appendix_pdf();
+        let path = Path::new("/r/report.pdf");
+        let mut run = crate::extract::parts(path, &pdf, 0, PARTS_AT_ONCE).unwrap();
+        add_scanned(
+            &conn,
+            &mut emb,
+            path,
+            (&pdf, b"hash"),
+            &mut run,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(run.chunks.len(), 2);
+        assert_eq!(emb.ocr_reads, 0);
+    }
 
     #[test]
     fn chunks_are_line_aligned_and_bounded() {
