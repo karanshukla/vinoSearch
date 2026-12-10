@@ -64,6 +64,7 @@ Vector embeddings do not preserve exact identifiers (such as `INV-20431`). Every
 Queries combine vector similarity and FTS5 lookups:
 - Chunks containing all query terms receive a small score boost.
 - Identifier-like queries (digits, punctuation, all-caps) and fully quoted queries prioritize exact FTS5 matches first while keeping cosine-scale thresholds.
+- A plain word no chunk holds (`recieve`) is looked up again as the nearest indexed words (one or two edits, same first letter), so a typo keeps the boost. Numbers, identifiers and quoted words are never corrected, and this only runs when the query's words match nothing ([#274](https://github.com/karanshukla/vinoSearch/issues/274)).
 - Very common terms are skipped by FTS5, and query tokens are quoted so `AND`, `NEAR`, `*`, and `:` act as literal text.
 
 ## OCR

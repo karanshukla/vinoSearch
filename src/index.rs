@@ -2740,6 +2740,85 @@ mod tests {
         assert!(Words::find(&conn, "absent").unwrap().ids.is_empty());
     }
 
+    fn words_db(name: &str, texts: &[&str]) -> (Scratch, Connection) {
+        let dir = Scratch::new(name);
+        let conn = dir.db();
+        add_file(&conn, "/f.md", &[]);
+        for t in texts {
+            conn.execute(
+                "INSERT INTO chunks (file_id, start_line, text, embedding) VALUES (1, 1, ?1, x'')",
+                [t],
+            )
+            .unwrap();
+        }
+        (dir, conn)
+    }
+
+    #[test]
+    fn a_misspelt_word_finds_the_nearest_word() {
+        let (_dir, conn) = words_db(
+            "typo",
+            &[
+                "please receive the quarterly budget",
+                "we receive invoices monthly",
+                "the budget forecast",
+                "deceive the guards",
+            ],
+        );
+        let w = Words::find(&conn, "recieve").unwrap();
+        assert_eq!(w.ids.len(), 2, "receive, a swap away; deceive is two edits");
+        assert_eq!(w.corrected, [("recieve".to_owned(), "receive".to_owned())]);
+        let both = Words::find(&conn, "quartely budgte").unwrap();
+        assert_eq!(both.ids.len(), 1);
+        assert_eq!(both.corrected.len(), 2);
+        let found = Words::find(&conn, "receive").unwrap();
+        assert!(
+            found.corrected.is_empty(),
+            "a word that matches is left alone"
+        );
+        assert!(Words::find(&conn, "zzzzzz").unwrap().ids.is_empty());
+    }
+
+    #[test]
+    fn numbers_identifiers_and_quoted_words_are_not_corrected() {
+        let (_dir, conn) = words_db(
+            "typo-exact",
+            &[
+                "invoice INV-20431 paid",
+                "the TODO list",
+                "please receive it",
+            ],
+        );
+        for q in [
+            "INV-2043l",
+            "INV-20432",
+            "TOD0",
+            "TODX",
+            "\"recieve\"",
+            "please \"recieve\"",
+        ] {
+            let w = Words::find(&conn, q).unwrap();
+            assert!(
+                w.ids.is_empty() && w.corrected.is_empty(),
+                "{q}: {:?}",
+                w.ids
+            );
+        }
+        assert!(
+            Words::find(&conn, "rec").unwrap().ids.is_empty(),
+            "too short to correct"
+        );
+    }
+
+    #[test]
+    fn a_rare_neighbour_of_a_common_word_is_not_an_alternative() {
+        let mut texts = vec!["the market report"; 20];
+        texts.push("the marker pen");
+        let (_dir, conn) = words_db("typo-rare", &texts);
+        let w = Words::find(&conn, "markxt").unwrap();
+        assert_eq!(w.corrected, [("markxt".to_owned(), "market".to_owned())]);
+    }
+
     #[test]
     fn the_word_index_follows_chunks() {
         let dir = Scratch::new("words");
