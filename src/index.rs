@@ -445,29 +445,12 @@ pub fn index_file<E: Embed>(
     types: &FileTypes,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Outcome> {
-    let kind = types.kind(path);
-    let (meta, kind) = match (fs::symlink_metadata(path), kind) {
-        (Ok(m), Some(kind)) if m.is_file() && m.len() <= kind.max_bytes(path) => (m, kind),
-        _ => {
-            remove(conn, path)?;
-            return Ok(Outcome::Skipped);
-        }
+    let (seen, known) = match look(conn, path, types)? {
+        Look::Settled(outcome) => return Ok(outcome),
+        Look::Open(seen, known) => (seen, known),
     };
-    let Some(key) = path.to_str() else {
-        return Ok(Outcome::Skipped);
-    };
-    let seen = Seen {
-        path,
-        key,
-        kind,
-        mtime: meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs() as i64,
-        size: meta.len() as i64,
-    };
-    let known = known_row(conn, key)?;
-    let unchanged = known.as_ref().is_some_and(|k| k.is_stamped(&seen));
-    if unchanged && known.as_ref().is_some_and(|k| k.sha256.is_some()) {
-        return Ok(Outcome::Unchanged);
-    }
+    let kind = seen.kind;
+    let key = seen.key;
     let probed = if kind == Kind::Media {
         match probe_media(conn, path, &seen, known.as_ref(), types.max_media_seconds)? {
             ControlFlow::Break(outcome) => return Ok(outcome),
@@ -549,6 +532,54 @@ fn leave_rest_for_later(tx: &Connection, file_id: i64, parts: usize) -> Result<(
         )?;
     }
     Ok(())
+}
+
+enum Look<'a> {
+    /// Settled from its metadata and row alone.
+    Settled(Outcome),
+    /// To be read.
+    Open(Seen<'a>, Option<Known>),
+}
+
+/// What `index_file` makes of `path` before reading it.
+fn look<'a>(conn: &Connection, path: &'a Path, types: &FileTypes) -> Result<Look<'a>> {
+    let kind = types.kind(path);
+    let (meta, kind) = match (fs::symlink_metadata(path), kind) {
+        (Ok(m), Some(kind)) if m.is_file() && m.len() <= kind.max_bytes(path) => (m, kind),
+        _ => {
+            remove(conn, path)?;
+            return Ok(Look::Settled(Outcome::Skipped));
+        }
+    };
+    let Some(key) = path.to_str() else {
+        return Ok(Look::Settled(Outcome::Skipped));
+    };
+    let seen = Seen {
+        path,
+        key,
+        kind,
+        mtime: meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs() as i64,
+        size: meta.len() as i64,
+    };
+    let known = known_row(conn, key)?;
+    let unchanged = known.as_ref().is_some_and(|k| k.is_stamped(&seen));
+    if unchanged && known.as_ref().is_some_and(|k| k.sha256.is_some()) {
+        return Ok(Look::Settled(Outcome::Unchanged));
+    }
+    Ok(Look::Open(seen, known))
+}
+
+/// `index_file`'s outcome when it needs no model: `path` is of a type not
+/// indexed, too big, gone or unchanged.
+pub fn settled_unread(
+    conn: &Connection,
+    path: &Path,
+    types: &FileTypes,
+) -> Result<Option<Outcome>> {
+    Ok(match look(conn, path, types)? {
+        Look::Settled(outcome) => Some(outcome),
+        Look::Open(..) => None,
+    })
 }
 
 struct Seen<'a> {

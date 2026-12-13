@@ -511,26 +511,11 @@ fn check<E: Embed>(
     work: &Work,
     between: &mut dyn FnMut(&rusqlite::Connection, &mut E) -> Result<()>,
 ) -> Result<()> {
-    let Rules {
-        excludes: ex,
-        types,
-    } = rules;
-    if ex.contains(path) {
-        return Ok(());
-    }
-    if !path.exists() {
-        st.removed += index::remove(conn, path)?;
-        return Ok(());
-    }
-    if !index::roots(conn)?.iter().any(|r| path.starts_with(r)) {
-        return Ok(());
-    }
-    if index::is_real_dir(path) {
-        work.found(index::stale(conn, path, ex, types)?);
+    if check_unread(conn, path, rules, st, work)? {
         return Ok(());
     }
     st.files_seen += 1;
-    match index::index_file(conn, emb, path, types, between)? {
+    match index::index_file(conn, emb, path, &rules.types, between)? {
         Outcome::Embedded(n) => {
             st.files_embedded += 1;
             st.chunks += n;
@@ -540,6 +525,41 @@ fn check<E: Embed>(
         Outcome::Unchanged | Outcome::Skipped => {}
     }
     Ok(())
+}
+
+/// The part of `check` that needs no model: true when it settled `path`, so a
+/// change that embeds nothing doesn't load one (pinned by
+/// `tests::a_change_that_embeds_nothing_loads_no_model`).
+fn check_unread(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    rules: &Rules,
+    st: &mut index::Stats,
+    work: &Work,
+) -> Result<bool> {
+    let Rules {
+        excludes: ex,
+        types,
+    } = rules;
+    if ex.contains(path) {
+        return Ok(true);
+    }
+    if !path.exists() {
+        st.removed += index::remove(conn, path)?;
+        return Ok(true);
+    }
+    if !index::roots(conn)?.iter().any(|r| path.starts_with(r)) {
+        return Ok(true);
+    }
+    if index::is_real_dir(path) {
+        work.found(index::stale(conn, path, ex, types)?);
+        return Ok(true);
+    }
+    if index::settled_unread(conn, path, types)?.is_some() {
+        st.files_seen += 1;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn forget_root(conn: &rusqlite::Connection, db: &Path, work: &Work, root: &Path) {
@@ -749,9 +769,9 @@ struct Worker<E, L> {
     media_models: bool,
     run: index::Stats,
     did_work: bool,
+    /// The model's last use: the idle unload counts from it.
     last_job: Instant,
     free_docs: Option<Instant>,
-    timed_out: bool,
 }
 
 enum Waited {
@@ -807,16 +827,12 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             did_work: false,
             last_job: Instant::now(),
             free_docs: None,
-            timed_out: false,
         })
     }
 
     /// Each turn applies what arrived first, so anything taken after it is checked under it.
     fn run(mut self) -> Result<()> {
         loop {
-            if !std::mem::take(&mut self.timed_out) {
-                self.last_job = Instant::now();
-            }
             let arrived = self.status.pending.take();
             if let Some(file) = arrived.config {
                 self.apply_config(file)?;
@@ -975,7 +991,6 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         {
             Ok(job) => Waited::Job(job),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.timed_out = true;
                 self.free_docs = None;
                 if Some(at) == unload_at {
                     let after = self.idle.unwrap_or_default().as_secs();
@@ -1008,6 +1023,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                     eprintln!("reloading vectors: {e:#}");
                 }
                 answer(&self.conn, emb, vectors, &query, k, reply);
+                self.last_job = Instant::now();
                 // A query too long for the query stage compiled the document
                 // stage: free it as after indexing.
                 if emb.has_documents() && !had_docs {
@@ -1041,6 +1057,22 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             }
             self.status.working.store(false, Ordering::Relaxed);
             return;
+        }
+        if let Item::Check(path) = &item {
+            let r = check_unread(
+                &self.conn,
+                path,
+                &self.rules,
+                &mut self.run,
+                &self.status.work,
+            );
+            if let Err(e) = &r {
+                eprintln!("{}: {e:#}", path.display());
+            }
+            if !matches!(r, Ok(false)) {
+                self.status.working.store(false, Ordering::Relaxed);
+                return;
+            }
         }
         self.status
             .indexing_rest
@@ -1160,6 +1192,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         if emb.has_documents() {
             self.free_docs = Some(Instant::now() + DOCS_HOLD);
         }
+        self.last_job = Instant::now();
     }
 }
 
@@ -1606,5 +1639,60 @@ mod tests {
             "a Retry has it look once more, and no more than that"
         );
         assert_eq!(index::partial(&conn, 10).unwrap().len(), 1);
+    }
+
+    /// Runs the worker over what is queued; how many times it loaded the model.
+    fn loads_running(h: &Harness) -> usize {
+        let (tx, rx) = mpsc::channel();
+        let file = Config::default();
+        let opts = Options {
+            openvino_dir: None,
+            device: "CPU".into(),
+            default_device: "CPU".into(),
+            idle: None,
+            excludes: file.excludes().unwrap(),
+            types: FileTypes::new(&file.formats).unwrap(),
+            config: h.dir.join("config.toml"),
+            file,
+            pinned: Pinned::default(),
+            status: h.status.clone(),
+            db: h.db(),
+        };
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = loads.clone();
+        let worker = std::thread::spawn(move || {
+            run_with(rx, opts, move |_| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                Ok(FakeEmbed::default())
+            })
+        });
+        drop(tx);
+        worker.join().unwrap().unwrap();
+        loads.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn a_change_that_embeds_nothing_loads_no_model() {
+        let h = Harness::new("no-model");
+        let kept = h.write("kept.md", "apples\n");
+        let gone = h.write("gone.md", "pears\n");
+        h.status.work.root(h.root());
+        h.run(|_| {});
+        assert_eq!(h.indexed(), ["gone.md", "kept.md"]);
+
+        fs::remove_file(&gone).unwrap();
+        let other = h.write("photo.xcf", "not a type we index\n");
+        let dir = h.root().join("empty");
+        fs::create_dir_all(&dir).unwrap();
+        let temp = h.root().join("kept.md.tmp~");
+        h.status
+            .work
+            .changed([kept.clone(), gone, other, dir, temp]);
+        assert_eq!(loads_running(&h), 0);
+        assert_eq!(h.indexed(), ["kept.md"], "the gone file is still removed");
+
+        h.write("kept.md", "apples and a longer line\n");
+        h.status.work.changed([kept]);
+        assert_eq!(loads_running(&h), 1, "a changed file still loads it");
     }
 }
