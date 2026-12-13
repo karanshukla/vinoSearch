@@ -1259,6 +1259,7 @@ pub fn serve(opts: Options) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     worker::prepare(&opts.status, &opts.file).map_err(NotStarted)?;
     crate::service::power::spawn(tx.clone(), opts.status.clone());
+    crate::ml::watchdog::spawn(crate::ml::watchdog::LIMIT);
     let _watcher = watch::spawn(
         tx.clone(),
         opts.config.clone(),

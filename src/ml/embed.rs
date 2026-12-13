@@ -298,6 +298,7 @@ impl Stage {
         let mut out = Vec::with_capacity(texts.len());
         for window in texts.chunks(self.requests.len()) {
             let t0 = Instant::now();
+            let busy = crate::ml::watchdog::Busy::start();
             for (req, text) in self.requests.iter_mut().zip(window) {
                 Self::feed(tok, self.len, req, text)?;
                 req.infer_async()?;
@@ -306,6 +307,7 @@ impl Stage {
                 req.wait(WAIT_MS)?;
                 out.push(Self::read(req)?);
             }
+            drop(busy);
             yield_device(t0, share);
         }
         Ok(out)
@@ -437,7 +439,7 @@ impl ImageStage {
             "pixel_position_ids",
             &i64_tensor(&[1, PATCHES as i64, 2], &px.positions)?,
         )?;
-        self.vision.infer()?;
+        crate::ml::watchdog::infer(&mut self.vision)?;
         let features = self.vision.get_tensor("image_features")?;
         let (ids, mask) = media_prompt(self.ids, px.tokens, IMAGE_LEN);
         let dims = [1, IMAGE_LEN as i64];
@@ -446,7 +448,7 @@ impl ImageStage {
         self.text
             .set_tensor("attention_mask", &i64_tensor(&dims, &mask)?)?;
         self.text.set_tensor("image_features", &features)?;
-        self.text.infer()?;
+        crate::ml::watchdog::infer(&mut self.text)?;
         Stage::read(&self.text)
     }
 }
@@ -514,7 +516,7 @@ impl AudioStage {
         let mask = bool_tensor(&[1, FRAMES as i64], &f.mask())?;
         self.audio.set_tensor("input_features", &values)?;
         self.audio.set_tensor("input_features_mask", &mask)?;
-        self.audio.infer()?;
+        crate::ml::watchdog::infer(&mut self.audio)?;
         let features = self.audio.get_tensor("audio_features")?;
         let (ids, mask) = media_prompt(self.ids, tokens, AUDIO_LEN);
         let dims = [1, AUDIO_LEN as i64];
@@ -523,7 +525,7 @@ impl AudioStage {
         self.text
             .set_tensor("attention_mask", &i64_tensor(&dims, &mask)?)?;
         self.text.set_tensor("audio_features", &features)?;
-        self.text.infer()?;
+        crate::ml::watchdog::infer(&mut self.text)?;
         Stage::read(&self.text)
     }
 }

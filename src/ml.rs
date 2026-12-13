@@ -9,3 +9,4 @@ pub mod ocr;
 pub mod parity;
 pub mod runtime;
 pub mod vision;
+pub mod watchdog;

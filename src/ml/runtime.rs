@@ -156,7 +156,7 @@ pub fn probe(core: &mut Core, device: &str) -> Result<ProbeTiming> {
     tensor.get_data_mut::<f32>()?.copy_from_slice(&input);
     request.set_tensor("input", &tensor)?;
     let t1 = Instant::now();
-    request.infer()?;
+    crate::ml::watchdog::infer(&mut request)?;
     let infer_us = t1.elapsed().as_micros();
 
     let output = request.get_tensor("output")?;

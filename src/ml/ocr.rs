@@ -507,7 +507,7 @@ impl Graph {
             data.len()
         );
         data.copy_from_slice(input);
-        self.request.infer()?;
+        crate::ml::watchdog::infer(&mut self.request)?;
         Ok(read(self.request.get_output_tensor()?.get_data::<f32>()?))
     }
 }

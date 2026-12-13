@@ -182,6 +182,8 @@ pub mod hold {
     pub const CHARGER: &str = "charger";
     /// power-profiles-daemon (or tuned-ppd) has the power-saver profile on.
     pub const POWER_SAVER: &str = "power_saver";
+    /// The system is suspending.
+    pub const SLEEP: &str = "sleep";
 }
 
 /// `Control1.RecentFiles`: the kinds it returns, and the most it returns.
