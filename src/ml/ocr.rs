@@ -14,6 +14,15 @@
 //! to its own axis and grown by DB's unclip distance. Upright boxes read a page
 //! scanned 0.8 degrees off at 0.79 of its characters, turned ones at 1.00, as
 //! RapidOCR's polygons do.
+//!
+//! A page upside down or on its side is turned upright first (#276). One
+//! whose lines run up or down is turned a quarter left and read again; one
+//! whose lines run across but read with low confidence has its longest lines
+//! read again upside down, and is turned half way round when those read
+//! better. Pages that read confidently as they are cost nothing more. On a
+//! typed page turned each of the four ways, as PNG and as an image-only PDF,
+//! every line reads upright; before, 180 degrees read none and 90 clockwise two
+//! of seven.
 
 use anyhow::{Context, Result, ensure};
 use image::{RgbImage, imageops::FilterType};
@@ -23,8 +32,8 @@ use std::time::Instant;
 
 /// Raised when what this build keeps of an image's text changes, so images are
 /// read again (2 drops texture read as a letter or two; 3, images with under
-/// `MIN_IMAGE_TEXT` in all).
-pub const READING: u32 = 3;
+/// `MIN_IMAGE_TEXT` in all; 4 turns pages upside down or on their side upright, #276).
+pub const READING: u32 = 4;
 /// An image's lines are indexed only when they hold this many letters or digits.
 /// A dog photo read as five short "words" (14) matched "girl" at 0.657, over the
 /// text floor. Screenshots and pages hold hundreds; a picture under this is still
@@ -640,11 +649,36 @@ impl Ocr {
         Ok(out)
     }
 
+    /// The text lines in `img`, turned upright first when it reads better upside down or on its
+    /// side.
     pub fn read(&mut self, img: &RgbImage, share: f64) -> Result<Vec<String>> {
         if img.width() < 2 || img.height() < 2 {
             return Ok(Vec::new());
         }
         let t0 = Instant::now();
+        let page = self.read_as_is(img)?;
+        let page = if page.across_share() < 0.5 {
+            let left = image::imageops::rotate270(img);
+            let turned = self.read_as_is(&left)?;
+            let turned = self.upright(&left, turned)?;
+            better(page, turned)
+        } else {
+            self.upright(img, page)?
+        };
+        crate::ml::embed::yield_device(t0, share);
+        Ok(page.lines)
+    }
+
+    /// `page`, or `img` read again turned half way round when that reads more.
+    fn upright(&mut self, img: &RgbImage, page: Page) -> Result<Page> {
+        if !self.upside_down(&page)? {
+            return Ok(page);
+        }
+        let turned = self.read_as_is(&image::imageops::rotate180(img))?;
+        Ok(better(page, turned))
+    }
+
+    fn read_as_is(&mut self, img: &RgbImage) -> Result<Page> {
         let d = usize::from(img.height() > img.width());
         let shape = DET_SHAPES[d];
         let Letterbox {
@@ -653,24 +687,126 @@ impl Ocr {
             scaled,
         } = letterbox(img, shape);
         let found = self.det[d].run(&input, |prob| boxes(prob, shape.1, scaled, scale))?;
-        let mut lines = Vec::new();
+        let mut page = Page::default();
         for r in found {
             let Some(line) = crop(img, r) else { continue };
-            let (width, input) = rec_input(&line);
-            let g = REC_WIDTHS
-                .iter()
-                .position(|&w| w == width)
-                .expect("a listed width");
-            let (classes, chars) = (self.classes, &self.chars);
-            let (text, score) = self.rec[g].run(&input, |p| ctc(p, classes, chars))?;
+            let (text, score) = self.recognise(&line)?;
             let text = text.trim();
             if is_text(text, score) {
-                lines.push(text.to_owned());
+                page.lines.push(text.to_owned());
+            }
+            page.seen.push(Seen {
+                line,
+                across: r.cos.abs() >= r.sin.abs() && r.h < 1.5 * r.w,
+                chars: text.chars().count(),
+                score,
+            });
+        }
+        Ok(page)
+    }
+
+    fn recognise(&mut self, line: &RgbImage) -> Result<(String, f32)> {
+        let (width, input) = rec_input(line);
+        let g = REC_WIDTHS
+            .iter()
+            .position(|&w| w == width)
+            .expect("a listed width");
+        let (classes, chars) = (self.classes, &self.chars);
+        self.rec[g].run(&input, |p| ctc(p, classes, chars))
+    }
+
+    /// Whether a page whose lines run across reads likelier upside down. One that reads
+    /// confidently costs nothing more; otherwise its `SAMPLE` longest lines are read again
+    /// turned half way round.
+    fn upside_down(&mut self, page: &Page) -> Result<bool> {
+        if page.confidence() >= UPRIGHT {
+            return Ok(false);
+        }
+        let mut sample: Vec<&Seen> = page
+            .seen
+            .iter()
+            .filter(|s| s.across && s.chars > 0)
+            .collect();
+        sample.sort_by_key(|s| std::cmp::Reverse(s.line.width()));
+        sample.truncate(SAMPLE);
+        if sample.is_empty() {
+            return Ok(false);
+        }
+        let as_is = confidence(sample.iter().map(|s| (s.chars, s.score)));
+        let mut turned = Vec::with_capacity(sample.len());
+        for s in &sample {
+            let (text, score) = self.recognise(&image::imageops::rotate180(&s.line))?;
+            turned.push((text.trim().chars().count(), score));
+        }
+        Ok(confidence(turned) > as_is + FLIP_MARGIN)
+    }
+}
+
+/// A page whose lines run across reads at this confidence or more upright; read upside down,
+/// typed pages came to 0.6-0.8.
+const UPRIGHT: f32 = 0.85;
+/// Lines read again upside down to tell which way up a page is.
+const SAMPLE: usize = 5;
+/// Upside down must read this much more confidently to turn the page: on a page that reads
+/// poorly either way, as is wins.
+const FLIP_MARGIN: f32 = 0.05;
+
+/// The reading that kept more text; `a` on a tie.
+fn better(a: Page, b: Page) -> Page {
+    if b.quality() > a.quality() { b } else { a }
+}
+
+/// A line the recogniser read, kept as text or not.
+struct Seen {
+    line: RgbImage,
+    across: bool,
+    chars: usize,
+    score: f32,
+}
+
+#[derive(Default)]
+struct Page {
+    lines: Vec<String>,
+    seen: Vec<Seen>,
+}
+
+impl Page {
+    /// The share of read characters on lines that run across, rather than up or down.
+    fn across_share(&self) -> f32 {
+        let (mut across, mut all) = (0, 0);
+        for s in &self.seen {
+            all += s.chars;
+            if s.across {
+                across += s.chars;
             }
         }
-        crate::ml::embed::yield_device(t0, share);
-        Ok(lines)
+        if all == 0 {
+            1.0
+        } else {
+            across as f32 / all as f32
+        }
     }
+
+    /// Over every line read, kept or not: on a page read upside down, enough of the kept lines
+    /// read convincingly by chance.
+    fn confidence(&self) -> f32 {
+        confidence(self.seen.iter().map(|s| (s.chars, s.score)))
+    }
+
+    /// What a reading is worth: its kept characters.
+    fn quality(&self) -> usize {
+        text_size(&self.lines)
+    }
+}
+
+/// Mean recogniser score per character over `(chars, score)` lines; 0 with none.
+fn confidence(lines: impl IntoIterator<Item = (usize, f32)>) -> f32 {
+    let (mut sum, mut n) = (0f32, 0usize);
+    for (chars, score) in lines {
+        sum += chars as f32 * score;
+        n += chars;
+    }
+    if n == 0 { 0.0 } else { sum / n as f32 }
 }
 
 #[cfg(test)]
@@ -862,6 +998,59 @@ mod tests {
         assert!(text_size(&lines(&["Ooo abc", "Ill nnm", "ww"])) < MIN_IMAGE_TEXT);
         assert!(text_size(&lines(&["Could not connect to db-prod-07"])) >= MIN_IMAGE_TEXT);
         assert_eq!(text_size(&lines(&["出口", "a1"])), 6);
+    }
+
+    fn seen(across: bool, chars: usize, score: f32) -> Seen {
+        Seen {
+            line: RgbImage::new(chars as u32 * 10 + 1, 10),
+            across,
+            chars,
+            score,
+        }
+    }
+
+    #[test]
+    fn confidence_counts_the_lines_dropped_as_texture_too() {
+        let page = Page {
+            lines: vec!["Quarterly report".into()],
+            seen: vec![seen(true, 16, 0.95), seen(true, 4, 0.45)],
+        };
+        let mean = (16.0 * 0.95 + 4.0 * 0.45) / 20.0;
+        assert!((page.confidence() - mean).abs() < 1e-6);
+        assert_eq!(confidence([]), 0.0);
+    }
+
+    #[test]
+    fn a_page_is_sideways_when_most_of_its_characters_run_up_or_down() {
+        let page = |seen| Page {
+            lines: Vec::new(),
+            seen,
+        };
+        let a_vertical_label_on_a_page = page(vec![seen(true, 40, 0.9), seen(false, 8, 0.9)]);
+        assert!(a_vertical_label_on_a_page.across_share() > 0.5);
+        let on_its_side = page(vec![seen(false, 40, 0.9), seen(true, 3, 0.6)]);
+        assert!(on_its_side.across_share() < 0.5);
+        assert_eq!(
+            page(Vec::new()).across_share(),
+            1.0,
+            "nothing read is upright"
+        );
+    }
+
+    #[test]
+    fn the_reading_that_kept_more_text_wins_and_as_is_on_a_tie() {
+        let page = |line: &str, score| Page {
+            lines: vec![line.into()],
+            seen: vec![seen(true, line.len(), score)],
+        };
+        let as_is = page("Ordered twelve pallets", 0.7);
+        let turned = page("Ordered twelve pallets of boxes", 0.99);
+        assert_eq!(
+            better(as_is, turned).lines[0],
+            "Ordered twelve pallets of boxes"
+        );
+        let tie = better(page("Signed off", 0.9), page("Siqned off", 0.99));
+        assert_eq!(tie.lines[0], "Signed off");
     }
 
     #[test]
