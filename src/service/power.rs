@@ -1,6 +1,7 @@
 //! Holding indexing for power: on battery while `index_on_battery` is
-//! false, and while power-profiles-daemon (or tuned-ppd, which serves the
-//! same interface) has the power-saver profile on.
+//! false, while power-profiles-daemon (or tuned-ppd, which serves the
+//! same interface) has the power-saver profile on, and while the system
+//! suspends.
 //!
 //! The profile is watched on the system bus, by its PropertiesChanged signal
 //! and by the name's owner coming and going, so nothing is polled and a
@@ -12,6 +13,10 @@
 //! `Job::Retry` runs it once nothing holds it any more. Audio and video wait
 //! for a charger whatever `index_on_battery` says, so plugging one in
 //! sends a Retry too.
+//!
+//! An NPU request in flight across a suspend can hang for good on resume
+//! (vinoWhisper#256), so a logind delay lock holds the suspend until the
+//! file being indexed stops at its next chunk, or SLEEP_WAIT runs out.
 
 use crate::service::sched;
 use crate::service::worker::{Job, Status};
@@ -29,6 +34,11 @@ const PPD_PATH: &str = "/net/hadess/PowerProfiles";
 const PROFILE: &str = "ActiveProfile";
 const POWER_SAVER: &str = "power-saver";
 const BATTERY_EVERY: Duration = Duration::from_secs(10);
+const LOGIND: &str = "org.freedesktop.login1";
+const LOGIND_PATH: &str = "/org/freedesktop/login1";
+const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
+/// Under logind's InhibitDelayMaxSec, 5 s by default.
+const SLEEP_WAIT: Duration = Duration::from_secs(4);
 
 /// Why indexing is held for power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +47,8 @@ pub enum Hold {
     Charger,
     /// The power-saver profile is on.
     PowerSaver,
+    /// The system is suspending.
+    Sleep,
 }
 
 impl Hold {
@@ -45,6 +57,7 @@ impl Hold {
         match self {
             Hold::Charger => hold::CHARGER,
             Hold::PowerSaver => hold::POWER_SAVER,
+            Hold::Sleep => hold::SLEEP,
         }
     }
 
@@ -52,15 +65,23 @@ impl Hold {
         match self {
             Hold::Charger => "waiting for a charger",
             Hold::PowerSaver => "power saver is on",
+            Hold::Sleep => "suspending",
         }
     }
 }
 
 /// Whether indexing waits, and why. Waiting for a charger comes first: it
-/// outlasts power saver, which a charger usually turns off (pinned by
-/// `tests::what_holds_indexing`).
-pub fn hold(index_on_battery: bool, on_battery: bool, power_saver: bool) -> Option<Hold> {
-    if on_battery && !index_on_battery {
+/// outlasts power saver, which a charger usually turns off. A suspend
+/// holds whatever else does (pinned by `tests::what_holds_indexing`).
+pub fn hold(
+    index_on_battery: bool,
+    on_battery: bool,
+    power_saver: bool,
+    sleeping: bool,
+) -> Option<Hold> {
+    if sleeping {
+        Some(Hold::Sleep)
+    } else if on_battery && !index_on_battery {
         Some(Hold::Charger)
     } else if power_saver {
         Some(Hold::PowerSaver)
@@ -76,6 +97,7 @@ pub struct State {
     charger_only: AtomicBool,
     on_battery: AtomicBool,
     power_saver: AtomicBool,
+    sleeping: AtomicBool,
     /// Taken by `update`, so two changes at once can't both miss a release.
     lock: Mutex<()>,
 }
@@ -86,6 +108,7 @@ impl State {
             !self.charger_only.load(Ordering::Relaxed),
             self.on_battery.load(Ordering::Relaxed),
             self.power_saver.load(Ordering::Relaxed),
+            self.sleeping.load(Ordering::Relaxed),
         )
     }
 
@@ -126,6 +149,10 @@ impl State {
     pub fn set_power_saver(&self, on: bool) -> bool {
         self.update(|s| s.power_saver.store(on, Ordering::Relaxed))
     }
+
+    pub fn set_sleeping(&self, on: bool) -> bool {
+        self.update(|s| s.sleeping.store(on, Ordering::Relaxed))
+    }
 }
 
 /// Watch the battery and the power profile for as long as the process runs,
@@ -136,6 +163,12 @@ pub fn spawn(jobs: mpsc::Sender<Job>, status: Arc<Status>) {
     status.power.set_on_battery(sched::on_battery());
     let (battery_jobs, battery_status) = (jobs.clone(), status.clone());
     std::thread::spawn(move || poll_battery(&battery_jobs, &battery_status));
+    let (sleep_jobs, sleep_status) = (jobs.clone(), status.clone());
+    std::thread::spawn(move || {
+        if let Err(e) = watch_sleep(&sleep_jobs, &sleep_status) {
+            eprintln!("suspend not watched: {e}");
+        }
+    });
     std::thread::spawn(move || {
         if let Err(e) = watch_profile(&jobs, &status) {
             eprintln!("power profile not watched: {e}");
@@ -288,6 +321,87 @@ fn follow_owner(mut owner: zbus::MessageStream, jobs: &mpsc::Sender<Job>, status
     })
 }
 
+fn prepare_for_sleep() -> zbus::Result<zbus::MatchRule<'static>> {
+    zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(LOGIND)
+        .path(LOGIND_PATH)
+        .interface(LOGIND_MANAGER)
+        .member("PrepareForSleep")
+        .build()
+}
+
+/// A delay lock on sleep: logind waits for it to close, up to
+/// InhibitDelayMaxSec. None, logged, when logind refuses one.
+async fn delay_sleep(conn: &zbus::Connection) -> Option<zbus::OwnedFd> {
+    let reply = conn
+        .call_method(
+            Some(LOGIND),
+            LOGIND_PATH,
+            Some(LOGIND_MANAGER),
+            "Inhibit",
+            &(
+                "sleep",
+                "vinoSearch",
+                "Stopping indexing before the NPU suspends",
+                "delay",
+            ),
+        )
+        .await;
+    match reply.and_then(|r| r.body().deserialize::<zbus::OwnedFd>()) {
+        Ok(fd) => Some(fd),
+        Err(e) => {
+            eprintln!("no delay lock on suspend: {e}");
+            None
+        }
+    }
+}
+
+/// Wait up to `limit` for `busy` to turn false.
+fn wait_while(busy: impl Fn() -> bool, limit: Duration) -> bool {
+    let until = std::time::Instant::now() + limit;
+    while busy() {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// Hold indexing from logind's PrepareForSleep(true) to PrepareForSleep(false),
+/// keeping the suspend waiting until the worker is out of its file. The lock
+/// is taken again after each resume.
+fn watch_sleep(jobs: &mpsc::Sender<Job>, status: &Status) -> zbus::Result<()> {
+    zbus::block_on(async {
+        let conn = zbus::Connection::system().await?;
+        let mut sleeps = signals(&conn, prepare_for_sleep()).await?;
+        let mut lock = delay_sleep(&conn).await;
+        while let Some(msg) = sleeps.next().await {
+            let Ok(msg) = msg else { continue };
+            let Ok(going) = msg.body().deserialize::<bool>() else {
+                continue;
+            };
+            if going {
+                status.power.set_sleeping(true);
+                let busy = || status.working.load(Ordering::Relaxed);
+                if !wait_while(busy, SLEEP_WAIT) {
+                    eprintln!("suspending with indexing still in a chunk");
+                }
+                drop(lock.take());
+            } else {
+                if status.power.set_sleeping(false) {
+                    let _ = jobs.send(Job::Retry);
+                }
+                if lock.is_none() {
+                    lock = delay_sleep(&conn).await;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,14 +409,37 @@ mod tests {
 
     #[test]
     fn what_holds_indexing() {
-        assert_eq!(hold(true, false, false), None);
-        assert_eq!(hold(true, true, false), None);
-        assert_eq!(hold(false, false, false), None);
-        assert_eq!(hold(false, true, false), Some(Hold::Charger));
-        assert_eq!(hold(true, false, true), Some(Hold::PowerSaver));
-        assert_eq!(hold(true, true, true), Some(Hold::PowerSaver));
-        assert_eq!(hold(false, true, true), Some(Hold::Charger));
-        assert_eq!(hold(false, false, true), Some(Hold::PowerSaver));
+        assert_eq!(hold(true, false, false, false), None);
+        assert_eq!(hold(true, true, false, false), None);
+        assert_eq!(hold(false, false, false, false), None);
+        assert_eq!(hold(false, true, false, false), Some(Hold::Charger));
+        assert_eq!(hold(true, false, true, false), Some(Hold::PowerSaver));
+        assert_eq!(hold(true, true, true, false), Some(Hold::PowerSaver));
+        assert_eq!(hold(false, true, true, false), Some(Hold::Charger));
+        assert_eq!(hold(false, false, true, false), Some(Hold::PowerSaver));
+        assert_eq!(hold(true, false, false, true), Some(Hold::Sleep));
+        assert_eq!(hold(false, true, true, true), Some(Hold::Sleep));
+    }
+
+    #[test]
+    fn waking_from_sleep_asks_for_a_retry() {
+        let s = State::default();
+        assert!(!s.set_sleeping(true));
+        assert_eq!(s.hold(), Some(Hold::Sleep));
+        assert!(s.set_sleeping(false));
+        assert_eq!(s.hold(), None);
+        assert!(!s.set_power_saver(true));
+        assert!(!s.set_sleeping(true));
+        assert!(
+            !s.set_sleeping(false),
+            "power saver still holds it after the resume"
+        );
+    }
+
+    #[test]
+    fn waiting_out_the_worker_stops_at_the_limit() {
+        assert!(wait_while(|| false, Duration::ZERO));
+        assert!(!wait_while(|| true, Duration::from_millis(60)));
     }
 
     #[test]
