@@ -76,6 +76,8 @@ Detected text regions are deskewed to match text slope before recognition, and e
 
 In a PDF with a text layer, pages with no text that draw an image, and pages whose text doesn't decode, are OCR'd and merged in page order; blank pages are skipped ([#271](https://github.com/karanshukla/vinoSearch/issues/271)). OCR output is cached in the index by content hash, page and OCR model, so a re-index or an interrupted scan reads no page twice. Entries no file holds are dropped after 30 days unused ([#272](https://github.com/karanshukla/vinoSearch/issues/272)).
 
+A PDF with no text layer at all is OCR'd in its own queue rather than inline, so a long scan doesn't hold up the files behind it. Its row is written at once with no chunks, and its pages are read one at a time once new and changed files are done and the rest of long documents is in, the most recently modified scan first. Each page becomes searchable as it's read ([#275](https://github.com/karanshukla/vinoSearch/issues/275)).
+
 ## Keeping the index current
 
 Indexed roots are watched with `inotify` using one non-recursive watch per visited directory so skipped trees (`target/`, `node_modules/`, hidden folders) consume no watches. File edits index shortly after writes settle.
