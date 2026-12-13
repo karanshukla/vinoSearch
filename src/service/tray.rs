@@ -68,7 +68,7 @@ impl View {
         if self.paused {
             format!("Indexing paused{files}")
         } else if self.rest {
-            format!("Finishing long documents{files}")
+            format!("Finishing long documents and scans{files}")
         } else {
             format!("Indexing{files}")
         }
@@ -317,6 +317,9 @@ mod tests {
             v(true, 12, false).text(),
             "Indexing paused (12 files indexed)"
         );
-        assert_eq!(v(false, 0, true).text(), "Finishing long documents");
+        assert_eq!(
+            v(false, 0, true).text(),
+            "Finishing long documents and scans"
+        );
     }
 }

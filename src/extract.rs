@@ -888,6 +888,11 @@ pub(crate) mod tests {
         out
     }
 
+    /// `pages` full-page images and no text, as a scanner makes.
+    pub(crate) fn scanned_pdf(pages: usize) -> Vec<u8> {
+        mixed_pdf(&(0..pages).map(|_| Page::Image).collect::<Vec<_>>())
+    }
+
     pub(crate) fn scanned_appendix_pdf() -> Vec<u8> {
         mixed_pdf(&[
             Page::Text("The typed report starts here"),

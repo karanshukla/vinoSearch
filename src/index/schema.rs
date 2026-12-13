@@ -67,7 +67,9 @@ pub fn open(path: &Path) -> Result<Connection> {
          -- parts have chunks, the rest wait for `index_rest`. Gone once the
          -- last part is in, and with the file. A copy takes it over with
          -- the chunks (`hand_over`). `media` marks media in part, which
-         -- waits for every document's rest, and only on AC. `tries` counts
+         -- waits for every document's rest, and only on AC. `scan` marks a
+         -- scanned PDF, its `total` pages OCR'd one a call, after documents'
+         -- rest and before media, newest file first (#275). `tries` counts
          -- the times the model failed on a file's next run: one that keeps
          -- failing goes behind the others instead of ahead of them.
          CREATE TABLE IF NOT EXISTS partial (
@@ -86,6 +88,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     )?;
     add_column(&conn, "partial", "media INTEGER NOT NULL DEFAULT 0")?;
     add_column(&conn, "partial", "tries INTEGER NOT NULL DEFAULT 0")?;
+    add_column(&conn, "partial", "scan INTEGER NOT NULL DEFAULT 0")?;
     crate::index::ocr_cache::create(&conn)?;
     crate::index::opened::create(&conn)?;
     crate::index::ocr_cache::prune(&conn)?;

@@ -519,6 +519,7 @@ fn write_file(
         first,
         vectors,
         kinds,
+        ..
     } = chunked;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM files WHERE path = ?1", [seen.key])?;
@@ -529,6 +530,12 @@ fn write_file(
     let file_id = tx.last_insert_rowid();
     insert_chunks(&tx, file_id, &first.chunks, vectors, kinds)?;
     leave_rest_for_later(&tx, file_id, first.parts)?;
+    if chunked.scan_pages > 0 {
+        tx.execute(
+            "INSERT INTO partial (file_id, done, total, scan) VALUES (?1, 0, ?2, 1)",
+            params![file_id, chunked.scan_pages as i64],
+        )?;
+    }
     tx.commit()?;
     Ok(Outcome::Embedded(first.chunks.len()))
 }
@@ -696,6 +703,8 @@ struct Chunked {
     first: Extract,
     vectors: Vec<Vec<f32>>,
     kinds: Vec<Kind>,
+    /// A scanned PDF's pages left for `index_rest` to OCR, newest file first.
+    scan_pages: usize,
 }
 
 impl Chunked {
@@ -705,6 +714,7 @@ impl Chunked {
             first,
             vectors,
             kinds,
+            scan_pages: 0,
         }
     }
 }
@@ -739,8 +749,9 @@ fn text_chunks<E: Embed>(
     )))
 }
 
-/// A document that can't be read, or a session in an unread format, keeps a row with no chunks so
-/// it isn't parsed again (pinned by
+/// A scanned PDF (no text at all) keeps a row with no chunks and its pages wait for `index_rest`,
+/// so it doesn't hold up the files behind it (#275). A document that can't be read, or a session
+/// in an unread format, keeps a row with no chunks so it isn't parsed again (pinned by
 /// `tests::a_document_that_does_not_parse_has_no_chunks`,
 /// `index::pipeline_tests::a_session_that_does_not_parse_keeps_a_row_and_is_not_parsed_again`,
 /// `index::pipeline_tests::a_session_of_an_unknown_format_is_kept_unread_and_counted`).
@@ -765,21 +776,24 @@ fn document_chunks<E: Embed>(
         conn.execute("DELETE FROM files WHERE path = ?1", [seen.key])?;
     }
     if scan {
-        first = Extract {
-            parts: 1,
-            chunks: scan_chunks(conn, emb, seen.path, content, between)?,
-            scanned: Vec::new(),
-        };
-    } else {
-        add_scanned(
-            conn,
-            emb,
-            seen.path,
-            (&content.bytes, &content.hash),
-            &mut first,
-            between,
-        )?;
+        return Ok(ControlFlow::Continue(Chunked {
+            first: Extract {
+                parts: 1,
+                ..Extract::default()
+            },
+            vectors: Vec::new(),
+            kinds: Vec::new(),
+            scan_pages: scan_pages(seen.path, content),
+        }));
     }
+    add_scanned(
+        conn,
+        emb,
+        seen.path,
+        (&content.bytes, &content.hash),
+        &mut first,
+        between,
+    )?;
     let vectors = embed_chunks(conn, emb, &title_of(seen.path), &first.chunks, between)?;
     Ok(ControlFlow::Continue(Chunked::all_of(
         seen.kind, first, vectors,
@@ -842,6 +856,7 @@ fn image_chunks<E: Embed>(
         },
         vectors,
         kinds,
+        scan_pages: 0,
     }))
 }
 
@@ -882,15 +897,9 @@ fn is_scannable(path: &Path) -> bool {
         && crate::ml::ocr::poppler()
 }
 
-/// A scanned PDF's pages OCR'd, a chunk each, up to `ocr::MAX_SCAN_PAGES`,
-/// never left in part.
-fn scan_chunks<E: Embed>(
-    conn: &Connection,
-    emb: &mut E,
-    path: &Path,
-    content: &Content,
-    between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
-) -> Result<Vec<(usize, String)>> {
+/// How many of a scanned PDF's pages to OCR: up to `ocr::MAX_SCAN_PAGES`, 0 if pdfinfo can't
+/// count them.
+fn scan_pages(path: &Path, content: &Content) -> usize {
     let pages = match crate::ml::ocr::pdf_pages(
         &content.bytes,
         std::time::Instant::now() + crate::ml::ocr::SCAN_WALL,
@@ -898,7 +907,7 @@ fn scan_chunks<E: Embed>(
         Ok(n) => n,
         Err(e) => {
             eprintln!("skip {}: {e:#}", path.display());
-            return Ok(Vec::new());
+            return 0;
         }
     };
     if pages > crate::ml::ocr::MAX_SCAN_PAGES {
@@ -908,21 +917,13 @@ fn scan_chunks<E: Embed>(
             crate::ml::ocr::MAX_SCAN_PAGES
         );
     }
-    let all: Vec<usize> = (1..=pages).collect();
-    read_pages(
-        conn,
-        emb,
-        path,
-        (&content.bytes, &content.hash),
-        &all,
-        between,
-    )
+    pages.min(crate::ml::ocr::MAX_SCAN_PAGES)
 }
 
 /// `pages` of a PDF (from 1) OCR'd, a chunk each, those past
 /// `ocr::MAX_SCAN_PAGES` left out. `ocr::SCAN_WALL` bounds poppler's rendering
-/// only. The first page that won't render ends the run: a file that stalls one
-/// likely stalls all.
+/// only. The first page that won't render ends the run, and says so: a file
+/// that stalls one likely stalls all.
 fn read_pages<E: Embed>(
     conn: &Connection,
     emb: &mut E,
@@ -930,7 +931,7 @@ fn read_pages<E: Embed>(
     (bytes, hash): (&[u8], &[u8]),
     pages: &[usize],
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
-) -> Result<Vec<(usize, String)>> {
+) -> Result<(Vec<(usize, String)>, bool)> {
     let mut render_deadline = std::time::Instant::now() + crate::ml::ocr::SCAN_WALL;
     let mut out = Vec::new();
     for &page in pages
@@ -951,7 +952,7 @@ fn read_pages<E: Embed>(
             Ok(lines) => lines,
             Err(e) if render_failed => {
                 eprintln!("{} page {page}: {e:#}; stopping there", path.display());
-                break;
+                return Ok((out, true));
             }
             Err(e) => return Err(e),
         };
@@ -964,7 +965,7 @@ fn read_pages<E: Embed>(
             out.push((page, text));
         }
     }
-    Ok(out)
+    Ok((out, false))
 }
 
 /// A run's `scanned` pages OCR'd into its chunks, in page order. Nothing to do
@@ -982,7 +983,7 @@ fn add_scanned<E: Embed>(
     if run.scanned.is_empty() || !is_scannable(path) || !emb.can_read_text() {
         return Ok(());
     }
-    let read = read_pages(conn, emb, path, file, &run.scanned, between)?;
+    let (read, _) = read_pages(conn, emb, path, file, &run.scanned, between)?;
     run.chunks.extend(read);
     run.chunks.sort_by_key(|(page, _)| *page);
     Ok(())
@@ -1034,19 +1035,21 @@ enum Next {
         path: String,
         from: usize,
         total: usize,
+        scan: bool,
     },
     Again(String),
 }
 
-/// The long document indexed in part longest ago: documents before media
-/// (only if `media`), and a file the model failed on after those it hasn't.
+/// What `index_rest` takes next: the rest of long documents, then scanned PDFs' pages, newest
+/// file first, then media (only if `media`); a file the model failed on after those it hasn't.
 fn next_rest(conn: &Connection, media: bool) -> Result<Option<Next>> {
     let row = conn
         .query_row(
-            "SELECT f.id, f.path, f.mtime, f.size, p.done, p.total
+            "SELECT f.id, f.path, f.mtime, f.size, p.done, p.total, p.scan
              FROM partial p JOIN files f ON f.id = p.file_id
              WHERE p.media = 0 OR ?1
-             ORDER BY p.media, p.tries, p.file_id LIMIT 1",
+             ORDER BY p.media, p.scan, p.tries,
+                      CASE WHEN p.scan THEN -f.mtime ELSE 0 END, p.file_id LIMIT 1",
             [media],
             |r| {
                 Ok(Waiting {
@@ -1055,6 +1058,7 @@ fn next_rest(conn: &Connection, media: bool) -> Result<Option<Next>> {
                     stamp: (r.get(2)?, r.get(3)?),
                     done: r.get(4)?,
                     total: r.get(5)?,
+                    scan: r.get(6)?,
                 })
             },
         )
@@ -1075,6 +1079,7 @@ fn next_rest(conn: &Connection, media: bool) -> Result<Option<Next>> {
         path: row.path,
         from: row.done as usize,
         total: row.total as usize,
+        scan: row.scan,
     }))
 }
 
@@ -1084,6 +1089,7 @@ struct Waiting {
     stamp: (i64, i64),
     done: i64,
     total: i64,
+    scan: bool,
 }
 
 fn store_rest(
@@ -1139,6 +1145,14 @@ pub fn index_rest<E: Embed>(
             path,
             from,
             total,
+            scan: true,
+        } => return scan_page(conn, emb, types, (id, path), (from, total), between).map(Some),
+        Next::Parts {
+            id,
+            path,
+            from,
+            total,
+            scan: false,
         } => (id, path, from, total),
     };
     let path = Path::new(&key);
@@ -1211,6 +1225,49 @@ pub fn index_rest<E: Embed>(
     }))
 }
 
+/// The next page of a scanned PDF OCR'd and stored. The file is indexed again if it changed or
+/// OCR went away; a page that won't render ends the scan where it is.
+fn scan_page<E: Embed>(
+    conn: &mut Connection,
+    emb: &mut E,
+    types: &FileTypes,
+    (id, key): (i64, String),
+    (from, total): (usize, usize),
+    between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
+) -> Result<Rest> {
+    let path = Path::new(&key);
+    let hash: Option<Vec<u8>> =
+        conn.query_row("SELECT sha256 FROM files WHERE id = ?1", [id], |r| r.get(0))?;
+    let bytes = match (types.kind(path), fs::read(path)) {
+        (Some(Kind::Document), Ok(bytes))
+            if emb.can_read_text() && hash.as_deref() == Some(&Sha256::digest(&bytes)[..]) =>
+        {
+            bytes
+        }
+        _ => return index_again(conn, emb, key, types, between),
+    };
+    let page = from + 1;
+    let hash = hash.as_deref().unwrap_or_default();
+    let (mut chunks, stopped) = read_pages(conn, emb, path, (&bytes, hash), &[page], between)?;
+    let mut done = if stopped { total } else { page };
+    let have: i64 = conn.query_row(
+        "SELECT coalesce(sum(length(CAST(text AS BLOB))), 0) FROM chunks WHERE file_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if text_budget(&mut chunks, have as u64) {
+        done = total;
+    }
+    let vectors = embed_chunks(conn, emb, &title_of(path), &chunks, between)?;
+    store_rest(conn, id, Kind::Document, done, total, &chunks, &vectors)?;
+    Ok(Rest::Parts {
+        path: key,
+        done,
+        total,
+        chunks: chunks.len(),
+    })
+}
+
 fn index_again<E: Embed>(
     conn: &mut Connection,
     emb: &mut E,
@@ -1261,7 +1318,8 @@ pub fn media_partial(conn: &Connection) -> Result<i64> {
 pub fn partial(conn: &Connection, limit: usize) -> Result<Vec<(String, i64, i64)>> {
     let mut stmt = conn.prepare(
         "SELECT f.path, p.done, p.total FROM partial p JOIN files f ON f.id = p.file_id
-         ORDER BY p.media, p.tries, p.file_id LIMIT ?1",
+         ORDER BY p.media, p.scan, p.tries,
+         CASE WHEN p.scan THEN -f.mtime ELSE 0 END, p.file_id LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -2310,6 +2368,7 @@ mod tests {
             path: key.clone(),
             from,
             total: 70,
+            scan: false,
         };
         assert_eq!(next_rest(&conn, true).unwrap(), Some(parts(30)));
         let run = [(31, "second".to_owned())];

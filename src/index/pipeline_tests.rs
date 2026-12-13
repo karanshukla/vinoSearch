@@ -1420,3 +1420,108 @@ fn a_session_that_does_not_parse_keeps_a_row_and_is_not_parsed_again() {
         Outcome::Unchanged
     ));
 }
+
+/// A wholly scanned PDF is written with no chunks at once, and its pages are
+/// OCR'd one an `index_rest` call (#275). Skips without poppler.
+#[test]
+fn a_scanned_pdf_is_read_a_page_a_call_from_index_rest() {
+    if !crate::ml::ocr::poppler() {
+        eprintln!("skipped: no pdftoppm");
+        return;
+    }
+    let t = Tree::new("scan-lane");
+    let scan = t.root().join("scan.pdf");
+    fs::write(&scan, crate::extract::tests::scanned_pdf(3)).unwrap();
+    let mut conn = t.db();
+    let mut emb = FakeEmbed {
+        reads: Some("invoice for the boiler repair".to_owned()),
+        ..Default::default()
+    };
+    let types = documents_on();
+    let st = run_with(&mut conn, &mut emb, &t.root(), &types);
+    assert_eq!((st.chunks, emb.ocr_reads), (0, 0), "nothing read inline");
+    let key = scan.to_str().unwrap().to_owned();
+    assert_eq!(partial(&conn, 10).unwrap(), [(key.clone(), 0, 3)]);
+
+    let first = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            first,
+            Rest::Parts {
+                done: 1,
+                total: 3,
+                chunks: 1,
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    assert_eq!(emb.ocr_reads, 1, "one page a call");
+    while index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
+        .unwrap()
+        .is_some()
+    {}
+    assert_eq!(emb.ocr_reads, 3);
+    assert!(partial(&conn, 10).unwrap().is_empty());
+    assert_eq!(counts(&conn).unwrap(), (1, 3));
+}
+
+/// Scans wait for the rest of long documents, and the newest scan goes first.
+#[test]
+fn scans_come_after_long_documents_newest_first() {
+    if !crate::ml::ocr::poppler() {
+        eprintln!("skipped: no pdftoppm");
+        return;
+    }
+    let t = Tree::new("scan-order");
+    let line = format!("{}\n", "lorem ipsum dolor sit amet ".repeat(3));
+    let book = t.write("book.txt", &line.repeat(1500));
+    let (old, new) = (t.root().join("old.pdf"), t.root().join("new.pdf"));
+    fs::write(&old, crate::extract::tests::scanned_pdf(2)).unwrap();
+    fs::write(&new, crate::extract::tests::scanned_pdf(1)).unwrap();
+    let last_year = SystemTime::now() - Duration::from_secs(365 * 24 * 3600);
+    fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(last_year)
+        .unwrap();
+    let mut conn = t.db();
+    let mut emb = FakeEmbed {
+        reads: Some("a page of an old letter".to_owned()),
+        ..Default::default()
+    };
+    let types = documents_on();
+    run_with(&mut conn, &mut emb, &t.root(), &types);
+    let mut order: Vec<String> = Vec::new();
+    while let Some(rest) = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(())).unwrap() {
+        let Rest::Parts { path, .. } = rest else {
+            panic!("nothing changed: {rest:?}")
+        };
+        if order.last() != Some(&path) {
+            order.push(path);
+        }
+    }
+    let key = |p: &Path| p.to_str().unwrap().to_owned();
+    assert_eq!(order, [key(&book), key(&new), key(&old)]);
+}
+
+fn documents_on() -> FileTypes {
+    let mut formats = crate::config::Formats::default();
+    formats.documents.enabled = Some(true);
+    FileTypes::new(&formats).unwrap()
+}
+
+fn run_with(conn: &mut Connection, emb: &mut FakeEmbed, root: &Path, types: &FileTypes) -> Stats {
+    index(
+        conn,
+        emb,
+        root,
+        &Excludes::default(),
+        types,
+        &mut |_, _, _| Ok(()),
+    )
+    .unwrap()
+}
