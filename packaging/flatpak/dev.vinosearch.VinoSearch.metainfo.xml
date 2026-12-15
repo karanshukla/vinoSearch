@@ -20,6 +20,16 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="17.0.0" date="2026-12-15">
+      <description>
+        <ul>
+          <li>OCR reads pages scanned upside down or on their side</li>
+          <li>Scanned PDFs are OCR'd in their own queue, newest first</li>
+          <li>Fix: skip loading the model for file changes that have nothing to embed</li>
+          <li>Fix: pause indexing cleanly across system suspend and restart stalled inference</li>
+        </ul>
+      </description>
+    </release>
     <release version="16.0.0" date="2026-12-10">
       <description>
         <ul>
