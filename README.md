@@ -2,23 +2,19 @@
 
 <h1 align="center">vinoSearch</h1>
 
-<p align="center">Search your local files by content using natural language and keywords, from KRunner or GNOME Shell.</p>
+<p align="center">Search your files by what's inside them, from KRunner or GNOME Shell.</p>
 
-<p align="center"><img src="docs/media/krunner.svg" width="800" alt="vinoSearch showing text and image results in KRunner"></p>
+<p align="center"><img src="docs/media/krunner.svg" width="800" alt="KRunner finding notes and a photo from plain-language searches"></p>
 
-vinoSearch searches files by what is inside them rather than just filenames. You can find `signing-keys.md` by asking how to rotate a signing key, or find `IMG_2041.jpg` by searching for "dog watching the sunset".
+Ask how to rotate a signing key and vinoSearch finds `signing-keys.md`. Search for "dog watching the sunset" and it finds `IMG_2041.jpg`. You don't need to remember what you called the file.
 
-- Indexes Markdown and plain text by default, with optional support for photos, documents, audio/video, vinoWhisper sessions, and source code (prefix queries with `code:` to search code separately).
-- Runs locally on Intel NPUs via OpenVINO, with GPU and CPU fallback.
-- Integrates with KRunner, GNOME Shell search, the CLI, and dmenu-style Wayland launchers via `vinosearch menu`.
-- Watches indexed folders with `inotify` for live updates, backed by an hourly scan.
-- Keeps everything local; network requests only download the OpenVINO runtime and SHA-256-verified models.
+## What it does
 
-## Requirements
-
-- Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver), or CPU/GPU fallback without an NPU.
-- KDE Plasma or GNOME on Wayland, or another Wayland desktop (Sway, Hyprland, COSMIC) using `vinosearch menu`.
-- `x86_64` with glibc 2.39+ for prebuilt releases (Fedora 40+, Ubuntu 24.04+, Debian 13, Arch, openSUSE Tumbleweed, Fedora Atomic, openSUSE Aeon). On older distros, build [from source](docs/install.md#from-source).
+- Searches Markdown and plain text out of the box. Turn on photos, documents, audio, video, source code and [vinoWhisper](https://github.com/karanshukla/vinoWhisper) sessions if you want them.
+- Works from KRunner, GNOME Shell, the terminal, or launchers like fuzzel and rofi.
+- Opens the file at the match: the line, the PDF page or the timestamp.
+- Notices changed files as you save them.
+- Runs on your Intel NPU, with GPU and CPU fallback. It only goes online to download OpenVINO and the models, and to check for updates when you ask.
 
 ## Install
 
@@ -26,47 +22,49 @@ vinoSearch searches files by what is inside them rather than just filenames. You
 curl -fsSL https://github.com/karanshukla/vinoSearch/releases/latest/download/install.sh | bash -s -- --index ~/Documents
 ```
 
-This installs prebuilt binaries into `~/.local/bin`, downloads OpenVINO and the base models, indexes the folders you pass (`--index` is repeatable, or the installer prompts), and sets up desktop search without `sudo`.
+No `sudo` needed. It installs to `~/.local/bin`, downloads the models, indexes the folders you name and sets up desktop search.
 
-- **Upgrade:** Click **Check for updates** on the About page in settings, or run `vinosearch-upgrade`.
-- **Uninstall:** Run the same `curl` command with `--uninstall` (add `--purge` to also delete the index and runtime).
-- **Flatpak:** Download the bundle from the latest release; see [Flatpak](docs/install.md#flatpak).
-- **Verify:** Run `vinosearch doctor`.
+| To | Do |
+|---|---|
+| Check the install | `vinosearch doctor` |
+| Upgrade | `vinosearch-upgrade`, or **Check for updates** in settings |
+| Uninstall | The same `curl` command with `--uninstall` (add `--purge` to delete the index too) |
+| Use the Flatpak | Get the bundle from the latest release ([details](docs/install.md#flatpak)) |
 
-See [Installing](docs/install.md) for source builds, distro dependencies, Fedora Atomic / openSUSE Aeon, and Flatpak permissions.
+## Requirements
+
+- An Intel NPU (Core Ultra or newer) with the [Intel NPU driver](https://github.com/intel/linux-npu-driver). Without one it uses the GPU or CPU.
+- KDE Plasma or GNOME on Wayland, or any Wayland desktop through `vinosearch menu`.
+- `x86_64` with glibc 2.39 or newer: Fedora 40, Ubuntu 24.04, Debian 13, Arch, Tumbleweed. On anything older, [build from source](docs/install.md#from-source).
 
 ## Usage
 
-- KDE Plasma: press `Alt+Space` to search in KRunner.
-- GNOME: search from the GNOME Shell overview (active starting on the next login).
-- Sway, Hyprland, COSMIC, and other Wayland desktops: bind `vinosearch menu` to a shortcut (uses `fuzzel`, `wofi`, `rofi`, `tofi`, or `bemenu`).
-- Terminal: run `vinosearch search "how do I rotate the signing key"`, `vinosearch search "code: retry a failed download"`, or `vinosearch similar ~/Pictures/IMG_2041.jpg`.
+- **KDE Plasma:** `Alt+Space`, then type.
+- **GNOME:** search from the overview. It shows up after your next login.
+- **Sway, Hyprland, COSMIC:** bind `vinosearch menu` to a key.
+- **Terminal:**
 
-Queries require at least 3 characters. Pressing `Enter` opens the file at the match (matching line in text, page in PDFs, or timestamp in audio/video). Choosing **Show all results** opens the search window with thumbnails and filters.
+```bash
+vinosearch search "how do I rotate the signing key"
+vinosearch search "code: retry a failed download"    # source code only
+vinosearch similar ~/Pictures/IMG_2041.jpg
+vinosearch estimate ~/Documents                      # how long would indexing take?
+```
 
-See [Using it](docs/using.md) for supported editors, viewers, media players, and CLI commands.
-
-## Settings
+Searches need at least 3 characters. Pick folders, file types and your editor in the settings window:
 
 <p align="center"><img src="docs/media/settings.svg" width="720" alt="vinoSearch settings window on the Index page"></p>
 
-Open **vinoSearch** from your application menu or run `vinosearch-settings` to view index stats, manage folders, toggle formats, adjust match thresholds, pick your editor, media player, and device, and toggle desktop search integrations. Settings are stored in `~/.config/vinosearch/config.toml` and reload automatically. See [Settings](docs/configuration.md).
-
-## Performance
-
-Indexing and queries run locally on the Intel NPU, keeping CPU usage low and falling back to GPU or CPU if no NPU is available. Run `vinosearch estimate <folder>` to check expected indexing time and size before adding a folder. See [Performance and models](docs/performance.md) for model details.
-
 ## Privacy
 
-The index lives in SQLite at `~/.local/share/vinosearch/index.sqlite`, restricted to your user. Because embeddings can be partially inverted back into source text, optional SQLCipher encryption sealed to your TPM is available (disabled by default). See [Privacy](docs/privacy.md).
+The index is a SQLite file in `~/.local/share/vinosearch` that only your user can read. Embeddings can be partly turned back into the original text, so if that worries you, turn on encryption sealed to your TPM. It's off by default. See [Privacy](docs/privacy.md).
 
-## Documentation
+## Docs
 
-- [vinosearch.vinopilot.ca](https://vinosearch.vinopilot.ca): documentation site.
-- [How it works](docs/how-it-works.md): indexing pipeline, file watching, runner lifecycle, encryption, runtime, and NPU notes.
-- [D-Bus interface](docs/dbus.md): KRunner, GNOME Shell, and control interface reference.
-- [Releasing](docs/releasing.md): release workflow and versioning.
+[Installing](docs/install.md) · [Using it](docs/using.md) · [Settings](docs/configuration.md) · [Performance and models](docs/performance.md) · [How it works](docs/how-it-works.md) · [D-Bus](docs/dbus.md) · [Releasing](docs/releasing.md)
+
+Or read them on [vinosearch.vinopilot.ca](https://vinosearch.vinopilot.ca).
 
 ## License
 
-MIT. Models are licensed under Apache 2.0 (EmbeddingGemma by Google DeepMind, PP-OCRv6 by PaddleOCR).
+MIT. The models are Apache 2.0: EmbeddingGemma by Google DeepMind and PP-OCRv6 by PaddleOCR. Part of [vinoPilot](https://vinopilot.ca): Copilot+ PC features for Linux, running locally on an Intel NPU.
