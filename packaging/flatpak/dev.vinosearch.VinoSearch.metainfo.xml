@@ -20,6 +20,14 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="18.0.0" date="2026-12-22">
+      <description>
+        <ul>
+          <li>The settings window has a new look, with rounder shapes and spring motion. Under reduced motion nothing animates.</li>
+          <li>Sliders drag from where you grab them instead of jumping to the pointer.</li>
+        </ul>
+      </description>
+    </release>
     <release version="17.0.0" date="2026-12-15">
       <description>
         <ul>
