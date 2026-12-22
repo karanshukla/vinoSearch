@@ -21,7 +21,7 @@ use vino_ui::file_tile::{self, Format};
 use vino_ui::icons::{self, Icon};
 use vino_ui::logo;
 use vino_ui::theme;
-use vino_ui::widgets::{self, Button};
+use vino_ui::widgets::{self, Button, MenuItem};
 
 use super::tilde;
 
@@ -37,7 +37,7 @@ const MIN_QUERY_CHARS: usize = 3;
 const TYPING_PAUSE: f64 = 0.4;
 const TILE: f32 = 150.0;
 const TILE_LABEL: f32 = 24.0;
-const TILE_RADIUS: f32 = 10.0;
+const TILE_RADIUS: f32 = theme::shape::MEDIUM;
 const GRID_TILE: f32 = 60.0;
 const DAY: i64 = 86_400;
 const MENU_WIDTH: f32 = 180.0;
@@ -802,22 +802,7 @@ impl SearchWindow {
             });
         let rect = inner.response.rect;
         let response = ui.interact(rect, result_id(f), Sense::click());
-        let painter = ui.painter();
-        if selected || response.has_focus() {
-            painter.set(bg, egui::Shape::rect_filled(rect, 0.0, p.tint));
-            painter.rect_filled(
-                egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
-                0.0,
-                p.accent,
-            );
-        } else if response.hovered() {
-            painter.set(bg, egui::Shape::rect_filled(rect, 0.0, p.field));
-        }
-        painter.hline(
-            rect.left()..=rect.right(),
-            rect.top(),
-            egui::Stroke::new(1.0_f32, p.rule),
-        );
+        widgets::paint_list_row(ui, bg, rect, &response, selected);
         a11y::decorative(ui, inner.response.id);
         response
     }
@@ -860,14 +845,13 @@ impl SearchWindow {
         }
         response.context_menu(|ui| {
             self.selected = Some(f.path.clone());
-            for (text, act) in [
-                ("Open", Act::Open),
-                ("Open folder", Act::OpenFolder),
-                ("Copy file", Act::Copy),
+            for (text, icon, act) in [
+                ("Open", Icon::File, Act::Open),
+                ("Open folder", Icon::Folder, Act::OpenFolder),
+                ("Copy file", Icon::Copy, Act::Copy),
             ] {
-                if ui.button(text).clicked() {
+                if ui.add(MenuItem::new(text).icon(icon)).clicked() {
                     self.act(act, f);
-                    ui.close();
                 }
             }
         });
@@ -1002,7 +986,7 @@ fn menu(
     label: &str,
     selected: String,
     wrap_at: f32,
-    items: impl FnOnce(&mut egui::Ui),
+    items: impl FnOnce(&mut vino_ui::ComboUi<'_>),
 ) {
     let p = theme::palette(ui.ctx());
     let left = ui.cursor().left();

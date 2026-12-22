@@ -253,15 +253,15 @@ impl SettingsWindow {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         largest_heading(ui, p, &entry, *chunks, share);
                         let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 4.0),
+                            egui::vec2(ui.available_width(), 6.0),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(rect, 2.0, p.pressed);
+                        ui.painter().rect_filled(rect, 3.0, p.pressed);
                         let done = egui::Rect::from_min_size(
                             rect.min,
-                            egui::vec2(rect.width() * share.clamp(0.0, 1.0), 4.0),
+                            egui::vec2(rect.width() * share.clamp(0.0, 1.0), 6.0),
                         );
-                        ui.painter().rect_filled(done, 2.0, p.kinds[0]);
+                        ui.painter().rect_filled(done, 3.0, p.kinds[0]);
                         None
                     },
                     |ui, _| {
