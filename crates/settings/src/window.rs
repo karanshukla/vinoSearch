@@ -27,6 +27,7 @@ use labels::{ago, count, home, middle_cut, partial_line, size, tilde};
 enum Page {
     Index,
     Folders,
+    FileTypes,
     Search,
     Security,
     Model,
@@ -36,9 +37,10 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Index,
         Page::Folders,
+        Page::FileTypes,
         Page::Search,
         Page::Security,
         Page::Model,
@@ -47,16 +49,19 @@ impl Page {
         Page::About,
     ];
 
+    /// The page titled `name`, a dash standing in for a space.
     fn parse(name: &str) -> Option<Page> {
+        let name = name.replace('-', " ");
         Page::ALL
             .into_iter()
-            .find(|page| page.title().eq_ignore_ascii_case(name))
+            .find(|page| page.title().eq_ignore_ascii_case(&name))
     }
 
     fn title(self) -> &'static str {
         match self {
             Page::Index => "Index",
             Page::Folders => "Folders",
+            Page::FileTypes => "File types",
             Page::Search => "Search",
             Page::Security => "Security",
             Page::Model => "Model",
@@ -71,6 +76,7 @@ impl Page {
             Page::Security | Page::About => widgets::CONTENT_MAX,
             Page::Index
             | Page::Folders
+            | Page::FileTypes
             | Page::Search
             | Page::Model
             | Page::Hardware
@@ -82,6 +88,7 @@ impl Page {
         match self {
             Page::Index => Icon::Index,
             Page::Folders => Icon::Folder,
+            Page::FileTypes => Icon::FileText,
             Page::Search => Icon::Search,
             Page::Security => Icon::Lock,
             Page::Model => Icon::Model,
@@ -731,7 +738,8 @@ impl SettingsWindow {
             match self.page {
                 Page::Index => self.index(ui, status, largest),
                 Page::Folders => self.folders(ui, status),
-                Page::Search => self.search(ui, status),
+                Page::FileTypes => self.file_types(ui, status),
+                Page::Search => self.search(ui),
                 Page::Security => self.security(ui, status),
                 Page::Model => self.model(ui, status),
                 Page::Hardware => self.hardware(ui),
@@ -888,6 +896,8 @@ mod tests {
         assert!(Page::parse("model") == Some(Page::Model));
         assert!(Page::parse("Hardware") == Some(Page::Hardware));
         assert!(Page::parse("folders") == Some(Page::Folders));
+        assert!(Page::parse("file-types") == Some(Page::FileTypes));
+        assert!(Page::parse("File types") == Some(Page::FileTypes));
         assert!(Page::parse("search") == Some(Page::Search));
         assert!(Page::parse("Security") == Some(Page::Security));
         assert!(Page::parse("nope").is_none());

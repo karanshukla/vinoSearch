@@ -112,6 +112,8 @@ fn harness(w: SettingsWindow, size: [f32; 2], theme: Theme) -> Harness<'static, 
 }
 
 const WIDE: [f32; 2] = [820.0, 640.0];
+/// Room for every row of the longest page, as a click past the bottom edge lands nowhere.
+const TALL: [f32; 2] = [820.0, 1000.0];
 const NARROW: [f32; 2] = [400.0, 640.0];
 
 /// The spinner keeps asking for frames, so a fixed few rather than `run`.
@@ -219,7 +221,7 @@ fn tab_reaches_the_page_switcher_and_enter_or_space_switches() {
         settle(&mut h);
         h.key_press(Key::Space);
         settle(&mut h);
-        assert!(h.state().page == Page::Search, "Space at {size:?}");
+        assert!(h.state().page == Page::FileTypes, "Space at {size:?}");
     }
 }
 
@@ -379,10 +381,10 @@ fn a_folder_to_add_shows_its_estimate_and_its_longest_subfolders() {
     );
 }
 
-/// The Search page, with the format switch `label` turned on from off.
-fn search_page_with_switched_on(name: &str, label: &str) -> Harness<'static, SettingsWindow> {
-    let (w, _requests) = window(Page::Search, name);
-    let mut h = harness(w, WIDE, Theme::Dark);
+/// The File types page, with the format switch `label` turned on from off.
+fn file_types_with_switched_on(name: &str, label: &str) -> Harness<'static, SettingsWindow> {
+    let (w, _requests) = window(Page::FileTypes, name);
+    let mut h = harness(w, TALL, Theme::Dark);
     let switch = h.get_by_role_and_label(Role::Switch, label);
     assert_eq!(
         switch.accesskit_node().toggled(),
@@ -400,14 +402,14 @@ fn saved_config(h: &Harness<'_, SettingsWindow>) -> String {
 
 #[test]
 fn the_image_types_field_shows_once_images_are_on_named_by_its_row() {
-    let h = search_page_with_switched_on("search-images", "Index images");
+    let h = file_types_with_switched_on("search-images", "Index images");
     assert!(h.state().config.formats.images_enabled());
     h.get_by_role_and_label(Role::TextInput, "Image types");
 }
 
 #[test]
 fn code_is_opt_in_and_saved_as_it_is_turned_on() {
-    let h = search_page_with_switched_on("search-code", "Index code");
+    let h = file_types_with_switched_on("search-code", "Index code");
     assert!(h.state().config.formats.code_enabled());
     let saved = saved_config(&h);
     assert!(saved.contains("[formats.code]\nenabled = true"), "{saved}");
@@ -415,7 +417,7 @@ fn code_is_opt_in_and_saved_as_it_is_turned_on() {
 
 #[test]
 fn sessions_are_opt_in_with_a_nudge_towards_encryption() {
-    let h = search_page_with_switched_on("search-sessions", "Index vinoWhisper sessions");
+    let h = file_types_with_switched_on("search-sessions", "Index vinoWhisper sessions");
     assert!(h.state().config.formats.sessions_enabled());
     h.get_by_label("Enable index encryption in Security to protect transcripts.");
     let saved = saved_config(&h);
@@ -427,7 +429,7 @@ fn sessions_are_opt_in_with_a_nudge_towards_encryption() {
 
 #[test]
 fn media_is_opt_in_and_saved_as_it_is_turned_on() {
-    let h = search_page_with_switched_on("search-media", "Index media");
+    let h = file_types_with_switched_on("search-media", "Index media");
     assert!(h.state().config.formats.media_enabled());
     let saved = saved_config(&h);
     assert!(saved.contains("[formats.media]\nenabled = true"), "{saved}");
@@ -435,7 +437,7 @@ fn media_is_opt_in_and_saved_as_it_is_turned_on() {
 
 #[test]
 fn media_duration_limit_defaults_to_off_and_saves_minutes_when_enabled() {
-    let mut h = search_page_with_switched_on("search-media-limit", "Index media");
+    let mut h = file_types_with_switched_on("search-media-limit", "Index media");
     assert_eq!(h.state().config.formats.media_max_minutes(), None);
     assert!(
         h.query_by_role_and_label(Role::SpinButton, "Maximum duration")
@@ -468,7 +470,8 @@ fn media_duration_limit_defaults_to_off_and_saves_minutes_when_enabled() {
 
 #[test]
 fn search_page_controls_are_named_by_their_row_labels() {
-    let h = search_page_with_switched_on("search", "Index images");
+    let (w, _requests) = window(Page::Search, "search");
+    let h = harness(w, WIDE, Theme::Dark);
     for row in ["Text", "Images", "Code", "Media"] {
         h.get_by_role_and_label(Role::Slider, row);
         h.get_by_role_and_label(Role::SpinButton, row);
@@ -891,7 +894,8 @@ fn a_full_screen_window_puts_a_page_s_groups_in_two_columns() {
     for (page, left, right) in [
         (Page::Index, "Status", "Largest folders"),
         (Page::Folders, "Included", "Excluded"),
-        (Page::Search, "What to index", "Opening results"),
+        (Page::FileTypes, "Text and documents", "Images"),
+        (Page::Search, "Opening results", "Match threshold"),
         (Page::Model, "EmbeddingGemma 2", "Running"),
         (Page::Hardware, "This machine", "Power"),
         (Page::Integration, "Search places", "Service"),
@@ -1089,7 +1093,7 @@ fn the_media_row_says_how_many_files_wait_for_a_charger() {
         (1, Some("1 file is waiting for AC power.")),
         (0, None),
     ] {
-        let (mut w, _requests) = window(Page::Search, &format!("media-ac-{waiting}"));
+        let (mut w, _requests) = window(Page::FileTypes, &format!("media-ac-{waiting}"));
         w.config.formats.media.enabled = Some(true);
         if let Some(Ok(s)) = &mut w.link.shared.lock().unwrap().status {
             s.ffmpeg = true;
@@ -1162,19 +1166,19 @@ fn temporary_key_puts_short_chip_and_detail_in_help() {
 
 #[test]
 fn download_sizes_hide_when_models_are_present() {
-    let (w, _requests) = window(Page::Search, "dl-present");
+    let (w, _requests) = window(Page::FileTypes, "dl-present");
     let h = harness(w, WIDE, Theme::Light);
     h.get_by_label("Search photos by content and text.");
     h.get_by_label("Audio and video, indexed on AC power.");
 
-    let (w, _requests) = window(Page::Search, "dl-audio-only");
+    let (w, _requests) = window(Page::FileTypes, "dl-audio-only");
     if let Some(Ok(s)) = &mut w.link.shared.lock().unwrap().status {
         s.media_model_present = false;
     }
     let h = harness(w, WIDE, Theme::Light);
     h.get_by_label("Audio and video, indexed on AC power (downloads audio model).");
 
-    let (w, _requests) = window(Page::Search, "dl-neither");
+    let (w, _requests) = window(Page::FileTypes, "dl-neither");
     if let Some(Ok(s)) = &mut w.link.shared.lock().unwrap().status {
         s.images_model_present = false;
         s.media_model_present = false;
@@ -1186,7 +1190,7 @@ fn download_sizes_hide_when_models_are_present() {
 
 #[test]
 fn custom_image_types_offer_a_default_reset_button() {
-    let (mut w, _requests) = window(Page::Search, "image-types-default");
+    let (mut w, _requests) = window(Page::FileTypes, "image-types-default");
     w.config.formats.images.enabled = Some(true);
     w.config.formats.images.extensions = Some(vec!["jpg".into(), "png".into()]);
     let mut h = harness(w, WIDE, Theme::Light);

@@ -108,11 +108,12 @@ Disabled by default; enable via the **Security** page or `[encryption] enabled =
 
 ## The settings window
 
-`vinosearch-settings` is built with `egui` and styled with [vinoUserInterface](https://github.com/karanshukla/vinoUserInterface). Pass `--page index|folders|search|model|hardware|integration` to open a specific page.
+`vinosearch-settings` is built with `egui` and styled with [vinoUserInterface](https://github.com/karanshukla/vinoUserInterface). Pass `--page index|folders|file-types|search|security|model|hardware|integration` to open a specific page.
 
 - **Index:** Status, counts, disk usage, last indexed/checked times, **Check now**, and **Largest folders** with one-click exclusions.
 - **Folders:** Included roots and excluded directories, desktop folder picker, typed paths, and re-index controls.
-- **Search:** Format toggles, image extensions, optional media duration limit, editor/player pickers, and per-format `min_score` sliders.
+- **File types:** Format toggles, each with its share of the index, image extensions, and optional media duration limit.
+- **Search:** Editor/player pickers, **Opened files first**, and per-format `min_score` sliders.
 - **Model:** Model download, verify, delete, unload, compiled cache clear, device selection (`NPU`, `GPU`, `CPU`), idle unload timeout, and background indexing share.
 - **Hardware:** `vinosearch doctor` output and **Index on battery** toggle.
 - **Integration:** Toggles for KRunner, GNOME Shell, standalone search window app-menu entry, and background service.
