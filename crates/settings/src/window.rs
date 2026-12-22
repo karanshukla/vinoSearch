@@ -7,7 +7,7 @@ use vino_ui::a11y;
 use vino_ui::eframe::egui::{self, Align, Layout, RichText};
 use vino_ui::icons::{self, Icon};
 use vino_ui::theme;
-use vino_ui::widgets::{self, Button, ChipKind, Column, Row, Tone};
+use vino_ui::widgets::{self, Button, ChipKind, Column, Row, Slider, Tone};
 use vinosearch_shared::apps::{self, App};
 use vinosearch_shared::config::{
     self, Config, DEFAULT_CODE_MIN_SCORE, DEFAULT_DEVICE, DEFAULT_IDLE_UNLOAD_MINUTES,
@@ -472,11 +472,10 @@ fn command_kept(current: Option<&String>) -> Option<String> {
     current.filter(|e| !apps::is_entry_id(e)).cloned()
 }
 
-/// A minimum score as a slider, strict on the left and loose on the right, with a way back to the
+/// A minimum score as a slider, broad on the left and strict on the right, with a way back to the
 /// default. Some(new value) when it changed, None meaning the default.
 ///
-/// Laid out right to left: Default, the number, Closer, the bar, Looser. Default keeps its space
-/// when hidden, so every row's bar lines up.
+/// Default keeps its space when hidden, so every row's bar lines up.
 fn score_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -486,35 +485,13 @@ fn score_row(
 ) -> Option<Option<f32>> {
     let mut out = None;
     Row::new(label).show(ui, |ui, named| {
-        let p = theme::palette(ui.ctx());
         let mut v = current.unwrap_or(default);
-        let text = |ui: &egui::Ui, t: &str| {
-            egui::WidgetText::from(RichText::new(t).size(12.5).color(p.muted)).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Extend),
-                f32::INFINITY,
-                egui::TextStyle::Small,
-            )
-        };
         let reset = ui.add_visible(current.is_some(), Button::ghost("Default").small());
         if current.is_some() && a11y::for_what(reset, label).clicked() {
             out = Some(None);
         }
-        let number = egui::DragValue::new(&mut v)
-            .range(range.clone())
-            .speed(0.01)
-            .fixed_decimals(2);
-        let number = named(ui.add(number));
-        ui.label(text(ui, "Stricter"));
-        let looser = text(ui, "Broader");
-        let room = ui.available_width() - looser.size().x - 2.0 * ui.spacing().item_spacing.x;
-        ui.spacing_mut().slider_width = room.clamp(48.0, 240.0);
-        let bar = egui::Slider::new(&mut v, range)
-            .show_value(false)
-            .step_by(0.01);
-        let bar = named(ui.add(bar));
-        ui.label(looser);
-        let response = bar | number;
+        let slider = Slider::new(&mut v, range).step(0.01);
+        let response = slider.ends("Broader", "Stricter").show(ui, named);
         if response.changed() {
             out = Some(stored_score(v, default));
         }
@@ -528,32 +505,6 @@ fn score_row(
 fn stored_score(v: f32, default: f32) -> Option<f32> {
     let v = (v * 100.0).round() / 100.0;
     ((v - default).abs() > 0.001).then_some(v)
-}
-
-/// A slider and its number box, both named by the row's label. egui's Slider leaves its box
-/// unnamed, and while the box has focus the response returned is the box's, so naming that response
-/// would name the slider only some of the time.
-fn slider<N: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    named: &dyn Fn(egui::Response) -> egui::Response,
-    value: &mut N,
-    range: std::ops::RangeInclusive<N>,
-    step: f64,
-    decimals: usize,
-    suffix: &str,
-) -> egui::Response {
-    let number = egui::DragValue::new(value)
-        .range(range.clone())
-        .speed(step)
-        .fixed_decimals(decimals)
-        .suffix(suffix);
-    let number = named(ui.add(number));
-    ui.spacing_mut().slider_width = (ui.available_width() - 8.0).clamp(48.0, 200.0);
-    let bar = egui::Slider::new(value, range)
-        .show_value(false)
-        .step_by(step);
-    let bar = named(ui.add(bar));
-    bar | number
 }
 
 impl vino_ui::eframe::App for SettingsWindow {

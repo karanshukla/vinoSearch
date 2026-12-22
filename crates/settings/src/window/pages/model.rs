@@ -3,7 +3,7 @@ use vino_ui::eframe::egui;
 use crate::window::{
     Button, ChipKind, Column, Confirm, DEFAULT_DEVICE, DEFAULT_IDLE_UNLOAD_MINUTES,
     DEFAULT_INDEX_BUSY_PERCENT, DEVICES, Icon, NOT_INSTALLED, Request, Row, SettingsWindow, Status,
-    Tone, fetch_progress, models, size, slider, theme, widgets,
+    Tone, fetch_progress, models, size, theme, widgets,
 };
 
 impl SettingsWindow {
@@ -267,7 +267,7 @@ impl SettingsWindow {
                         .config
                         .index_busy_percent
                         .unwrap_or(DEFAULT_INDEX_BUSY_PERCENT);
-                    let response = slider(ui, named, &mut percent, 10..=100, 1.0, 0, " %");
+                    let response = widgets::slider(ui, named, &mut percent, 10..=100, " %");
                     if response.changed() {
                         self.config.index_busy_percent = Some(percent);
                         self.idle_dirty = true;
