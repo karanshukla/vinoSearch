@@ -10,6 +10,7 @@ use openvino::{
     Tensor,
 };
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 use tokenizers::{PostProcessor, Tokenizer, TruncationDirection};
 
@@ -632,14 +633,26 @@ impl Embedder {
         std::fs::create_dir_all(cache_dir)?;
         prune_cache(cache_dir)?;
         let tok_path = crate::ml::model::tokenizer_path(model_dir);
-        let tok =
-            Tokenizer::from_file(&tok_path).map_err(|e| anyhow!("{}: {e}", tok_path.display()))?;
-        let query = checked(
-            "query",
-            device,
-            |device| Stage::new(&mut core, model_dir, device, cache_dir, QUERY_LEN, 1),
-            |stage| query_probe(stage, &tok),
-        )?;
+        let read = || Tokenizer::from_file(&tok_path).map_err(|e| e.to_string());
+        // Read beside the model, since parsing it takes over a second.
+        let tok = OnceLock::new();
+        let query = std::thread::scope(|s| {
+            s.spawn(|| tok.get_or_init(read));
+            checked(
+                "query",
+                device,
+                |device| Stage::new(&mut core, model_dir, device, cache_dir, QUERY_LEN, 1),
+                |stage| match tok.get_or_init(read) {
+                    Ok(tok) => query_probe(stage, tok),
+                    Err(e) => Err(anyhow!("{e}")),
+                },
+            )
+        });
+        let tok = tok
+            .into_inner()
+            .context("the tokenizer was never read")?
+            .map_err(|e| anyhow!("{}: {e}", tok_path.display()))?;
+        let query = query?;
         Ok(Self {
             core,
             model_dir: model_dir.to_owned(),
