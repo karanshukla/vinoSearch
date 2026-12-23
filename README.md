@@ -61,7 +61,7 @@ The index is a SQLite file in `~/.local/share/vinosearch` that only your user ca
 
 ## Docs
 
-[Installing](docs/install.md) · [Using it](docs/using.md) · [Settings](docs/configuration.md) · [Performance and models](docs/performance.md) · [How it works](docs/how-it-works.md) · [D-Bus](docs/dbus.md) · [Releasing](docs/releasing.md)
+[Installing](docs/install.md) · [Using it](docs/using.md) · [Settings](docs/configuration.md) · [Performance and models](docs/performance.md) · [How it works](docs/how-it-works.md) · [D-Bus](docs/dbus.md) · [Contributing](CONTRIBUTING.md) · [Releasing](docs/releasing.md)
 
 Or read them on [vinosearch.vinopilot.ca](https://vinosearch.vinopilot.ca).
 
