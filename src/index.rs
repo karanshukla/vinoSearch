@@ -899,10 +899,12 @@ fn insert_chunks(
     kinds: &[Kind],
 ) -> Result<()> {
     for (((line, text), v), kind) in chunks.iter().zip(vectors).zip(kinds) {
+        let embedding = to_blob(v);
         tx.execute(
             "INSERT INTO chunks (file_id, start_line, text, embedding, kind) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![file_id, *line as i64, text, to_blob(v), *kind as i64],
+            params![file_id, *line as i64, text, embedding, *kind as i64],
         )?;
+        vectors::insert(tx, tx.last_insert_rowid(), *kind, &embedding)?;
     }
     Ok(())
 }
@@ -2942,6 +2944,138 @@ mod tests {
     fn assert_caught_up(conn: &Connection, v: &mut Vectors) {
         assert!(v.catch_up(conn).unwrap(), "fell back to a full reload");
         assert_eq!(contents(v), contents(&Vectors::load(conn).unwrap()));
+    }
+
+    /// Every row of `chunk_vectors`, as `(id, kind, bytes of q)`.
+    fn stored(conn: &Connection) -> Vec<(i64, i64, usize)> {
+        conn.prepare("SELECT id, kind, length(q) FROM chunk_vectors ORDER BY id")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as usize))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn indexing_stores_each_chunks_vector_beside_it() {
+        let conn = Scratch::new("vectors-insert").db();
+        conn.execute(
+            "INSERT INTO files (path, mtime, size) VALUES ('/a.md', 0, 0)",
+            [],
+        )
+        .unwrap();
+        let one_hot = |i: usize| (0..DIM).map(|j| f32::from(u8::from(i == j))).collect();
+        let chunks = [(1, "one".to_owned()), (2, "two".to_owned())];
+        insert_chunks(
+            &conn,
+            1,
+            &chunks,
+            &[one_hot(3), one_hot(4)],
+            &[Kind::Text, Kind::Code],
+        )
+        .unwrap();
+        assert_eq!(
+            stored(&conn),
+            [(1, Kind::Text as i64, DIM), (2, Kind::Code as i64, DIM)]
+        );
+        assert_eq!(contents(&Vectors::load(&conn).unwrap()), [(1, 3), (2, 4)]);
+    }
+
+    fn store_all(conn: &Connection) {
+        let mut v = Vectors::load(conn).unwrap();
+        while v.has_unstored() {
+            v.store_some(conn).unwrap();
+        }
+    }
+
+    /// `add_file` writes chunks alone, as a build from before the table does.
+    #[test]
+    fn an_index_from_before_the_vector_table_loads_and_is_filled_once() {
+        let conn = Scratch::new("vectors-fill").db();
+        let ids = add_file(&conn, "/a.md", &[5, 6]);
+        conn.execute(
+            "INSERT INTO chunks (file_id, start_line, text, embedding) VALUES (1, 1, '', x'00')",
+            [],
+        )
+        .unwrap();
+        let first = Vectors::load(&conn).unwrap();
+        assert_eq!(contents(&first), [(ids[0], 5), (ids[1], 6)]);
+        store_all(&conn);
+        let lengths: Vec<usize> = stored(&conn).iter().map(|r| r.2).collect();
+        assert_eq!(lengths, [DIM, DIM, 0]);
+        let second = Vectors::load(&conn).unwrap();
+        assert!(!second.has_unstored(), "the malformed one too");
+        assert_eq!(contents(&second), contents(&first));
+        assert_eq!(second.scales, first.scales);
+    }
+
+    #[test]
+    fn an_index_larger_than_a_batch_is_stored_in_several() {
+        let conn = Scratch::new("vectors-batches").db();
+        add_file(&conn, "/a.md", &[1; 501]);
+        let mut v = Vectors::load(&conn).unwrap();
+        v.store_some(&conn).unwrap();
+        assert_eq!(stored(&conn).len(), 500);
+        assert!(v.has_unstored());
+        v.store_some(&conn).unwrap();
+        assert_eq!(stored(&conn).len(), 501);
+        assert!(!v.has_unstored());
+    }
+
+    #[test]
+    fn stored_vectors_follow_their_chunks() {
+        let conn = Scratch::new("vectors-follow").db();
+        let a = add_file(&conn, "/a.md", &[1])[0];
+        let b = add_file(&conn, "/b.md", &[2])[0];
+        store_all(&conn);
+        conn.execute(
+            "UPDATE chunks SET kind = ?1 WHERE id = ?2",
+            [Kind::Code as i64, a],
+        )
+        .unwrap();
+        remove(&conn, Path::new("/b.md")).unwrap();
+        assert_eq!(stored(&conn), [(a, Kind::Code as i64, DIM)]);
+        assert_eq!(add_file(&conn, "/c.md", &[7]), [b], "the id is reused");
+        assert_eq!(contents(&Vectors::load(&conn).unwrap()), [(a, 1), (b, 7)]);
+        let mut e = vec![0f32; DIM];
+        e[9] = 1.0;
+        conn.execute(
+            "UPDATE chunks SET embedding = ?1 WHERE id = ?2",
+            params![to_blob(&e), a],
+        )
+        .unwrap();
+        assert_eq!(contents(&Vectors::load(&conn).unwrap()), [(a, 9), (b, 7)]);
+    }
+
+    #[test]
+    fn a_chunk_replaced_since_the_load_is_stored_as_it_is_now() {
+        let conn = Scratch::new("vectors-stale").db();
+        add_file(&conn, "/a.md", &[1, 3]);
+        let mut v = Vectors::load(&conn).unwrap();
+        remove(&conn, Path::new("/a.md")).unwrap();
+        assert_eq!(add_file(&conn, "/b.md", &[2]), [1], "the id is reused");
+        v.store_some(&conn).unwrap();
+        assert_eq!(stored(&conn).len(), 1);
+        let now = Vectors::load(&conn).unwrap();
+        assert!(!now.has_unstored());
+        assert_eq!(contents(&now), [(1, 2)]);
+    }
+
+    #[test]
+    fn storing_gives_up_while_another_connection_writes() {
+        let dir = Scratch::new("vectors-busy");
+        let (conn, writer) = (dir.db(), dir.db());
+        add_file(&conn, "/a.md", &[1]);
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut v = Vectors::load(&conn).unwrap();
+        assert_eq!(contents(&v), [(1, 1)]);
+        assert!(v.store_some(&conn).is_err());
+        assert!(!v.has_unstored());
+        writer.execute_batch("COMMIT").unwrap();
+        store_all(&conn);
+        assert_eq!(stored(&conn).len(), 1);
     }
 
     #[test]

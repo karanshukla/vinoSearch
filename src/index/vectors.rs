@@ -4,8 +4,9 @@
 use super::Kind;
 use crate::ml::embed::DIM;
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 /// Every chunk's embedding, held as int8 with a per-vector scale: a quarter
 /// of the memory, and a quarter of the bytes each query reads, which is what
@@ -23,7 +24,14 @@ pub struct Vectors {
     stamp: (i64, u64),
     /// The last `chunk_log` entry these vectors include.
     seq: i64,
+    /// Chunks that had no row in `chunk_vectors` when these were loaded.
+    unstored: Vec<i64>,
 }
+
+/// Chunks `store_some` writes at once, as a query can be waiting behind it:
+/// about 60 ms in the VM, seconds when SQLite checkpoints on its slow disk
+/// (2026-12-23).
+const STORE_BATCH: usize = 500;
 
 /// Changes when anything is written: `data_version` for other connections'
 /// commits, `total_changes` for this one's. Both are O(1); counting chunks
@@ -56,22 +64,21 @@ impl Vectors {
             pos: HashMap::new(),
             stamp: (0, 0),
             seq: 0,
+            unstored: Vec::new(),
         }
     }
 
     /// Append one chunk's embedding, if the blob is a DIM-long f32 vector.
     fn push(&mut self, id: i64, blob: &[u8], kind: Kind) {
-        if blob.len() != DIM * 4 {
-            return;
+        if let Some((q, scale)) = quantize_blob(blob) {
+            self.push_quantized(id, &q, scale, kind);
         }
-        let mut v = [0f32; DIM];
-        for (x, c) in v.iter_mut().zip(blob.as_chunks::<4>().0) {
-            *x = f32::from_le_bytes(*c);
-        }
-        let (q, scale) = quantize(&v);
+    }
+
+    fn push_quantized(&mut self, id: i64, q: &[i8; DIM], scale: f32, kind: Kind) {
         self.pos.insert(id, self.ids.len());
         self.ids.push(id);
-        self.data.extend_from_slice(&q);
+        self.data.extend_from_slice(q);
         self.scales.push(scale);
         self.kinds.push(kind);
     }
@@ -96,7 +103,11 @@ impl Vectors {
     }
 
     /// Every chunk's vector, read in one transaction so the log position
-    /// matches the rows read. Blobs are borrowed, not copied, on the way in.
+    /// matches the rows read. They come from `chunk_vectors`, a quarter of
+    /// the bytes of `chunks`' own embeddings and none of its text. A chunk
+    /// with no row there, from before the table or written by an older
+    /// build, is read from `chunks` and left for `store_some` (pinned by
+    /// `index::tests::an_index_from_before_the_vector_table_loads_and_is_filled_once`).
     pub fn load(conn: &Connection) -> Result<Self> {
         let tx = conn.unchecked_transaction()?;
         let n: i64 = tx.query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))?;
@@ -109,15 +120,59 @@ impl Vectors {
             pos: HashMap::with_capacity(n),
             stamp: stamp(&tx)?,
             seq: log_end(&tx)?,
+            unstored: Vec::new(),
         };
-        let mut stmt = tx.prepare("SELECT id, embedding, kind FROM chunks")?;
+        let mut stored = 0;
+        let mut stmt = tx.prepare("SELECT id, kind, scale, q FROM chunk_vectors")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            if let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(1)? {
-                out.push(row.get(0)?, blob, Kind::from_db(row.get(2)?));
+            stored += 1;
+            if let Some(q) = from_bytes(row.get_ref(3)?.as_blob()?) {
+                out.push_quantized(row.get(0)?, &q, row.get(2)?, Kind::from_db(row.get(1)?));
+            }
+        }
+        if stored < n {
+            let mut stmt = tx.prepare(
+                "SELECT id, embedding, kind FROM chunks
+                 WHERE id IN (SELECT id FROM chunks EXCEPT SELECT id FROM chunk_vectors)",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id = row.get(0)?;
+                out.unstored.push(id);
+                if let rusqlite::types::ValueRef::Blob(blob) = row.get_ref(1)? {
+                    out.push(id, blob, Kind::from_db(row.get(2)?));
+                }
             }
         }
         Ok(out)
+    }
+
+    pub fn has_unstored(&self) -> bool {
+        !self.unstored.is_empty()
+    }
+
+    /// Gives the next `STORE_BATCH` chunks without a row in `chunk_vectors`
+    /// one, for the next load, from what `chunks` has by now: an id can be
+    /// another chunk's since these were loaded (pinned by
+    /// `index::tests::a_chunk_replaced_since_the_load_is_stored_as_it_is_now`).
+    /// Doesn't wait for another connection's write; on an error the rest are
+    /// left for the next load to find.
+    pub fn store_some(&mut self, conn: &Connection) -> Result<()> {
+        let rest = self
+            .unstored
+            .split_off(self.unstored.len().min(STORE_BATCH));
+        let batch = std::mem::take(&mut self.unstored);
+        conn.busy_timeout(Duration::ZERO)?;
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate);
+        conn.busy_timeout(super::schema::BUSY_WAIT)?;
+        let tx = tx?;
+        for (id, embedding, kind) in current_rows(&tx, &batch)? {
+            insert(&tx, id, kind, &embedding)?;
+        }
+        tx.commit()?;
+        self.unstored = rest;
+        Ok(())
     }
 
     /// Catch up with the index if it changed since loading: only the chunks
@@ -194,7 +249,10 @@ impl Vectors {
 /// The rows of the chunks `touched` that are there now, whatever happened to
 /// them in between (pinned by
 /// `index::tests::refresh_applies_a_reused_id_with_its_new_vector`).
-fn current_rows(tx: &Connection, touched: &HashSet<i64>) -> Result<Vec<(i64, Vec<u8>, Kind)>> {
+fn current_rows<'a>(
+    tx: &Connection,
+    touched: impl IntoIterator<Item = &'a i64>,
+) -> Result<Vec<(i64, Vec<u8>, Kind)>> {
     let mut stmt = tx.prepare("SELECT embedding, kind FROM chunks WHERE id = ?1")?;
     let mut rows_now = Vec::new();
     for id in touched {
@@ -204,6 +262,38 @@ fn current_rows(tx: &Connection, touched: &HashSet<i64>) -> Result<Vec<(i64, Vec
         }
     }
     Ok(rows_now)
+}
+
+/// Chunk `id`'s row in `chunk_vectors`, from its embedding as `chunks` has
+/// it. One that isn't DIM long gets an empty `q`, so loading doesn't look for
+/// it in `chunks` every time.
+pub(super) fn insert(tx: &Connection, id: i64, kind: Kind, embedding: &[u8]) -> Result<()> {
+    let (q, scale) = match quantize_blob(embedding) {
+        Some((q, scale)) => (q.map(i8::cast_unsigned).to_vec(), scale),
+        None => (Vec::new(), 0.0),
+    };
+    tx.prepare_cached(
+        "INSERT OR REPLACE INTO chunk_vectors (id, kind, scale, q) VALUES (?1, ?2, ?3, ?4)",
+    )?
+    .execute(params![id, kind as i64, scale, q])?;
+    Ok(())
+}
+
+fn from_bytes(q: &[u8]) -> Option<[i8; DIM]> {
+    let q: &[u8; DIM] = q.try_into().ok()?;
+    Some(q.map(u8::cast_signed))
+}
+
+/// None unless the blob is a DIM-long f32 vector.
+fn quantize_blob(blob: &[u8]) -> Option<([i8; DIM], f32)> {
+    if blob.len() != DIM * 4 {
+        return None;
+    }
+    let mut v = [0f32; DIM];
+    for (x, c) in v.iter_mut().zip(blob.as_chunks::<4>().0) {
+        *x = f32::from_le_bytes(*c);
+    }
+    Some(quantize(&v))
 }
 
 /// Symmetric int8: `v ≈ q * scale`, with the largest component at ±127.
