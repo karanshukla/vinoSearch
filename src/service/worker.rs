@@ -833,6 +833,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
     /// Each turn applies what arrived first, so anything taken after it is checked under it.
     fn run(mut self) -> Result<()> {
         loop {
+            self.answer_waiting();
             let arrived = self.status.pending.take();
             if let Some(file) = arrived.config {
                 self.apply_config(file)?;
@@ -855,6 +856,15 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             self.work_on(item, arrived.generation);
         }
         Ok(())
+    }
+
+    /// Between items, since one that needs no model never stops to look: a query
+    /// would wait for every deleted path ahead of it (pinned by
+    /// `tests::a_query_is_answered_before_the_paths_still_waiting`).
+    fn answer_waiting(&mut self) {
+        while let Ok(job) = self.jobs.try_recv() {
+            self.take_job(job);
+        }
     }
 
     fn apply_config(&mut self, file: Config) -> Result<()> {
@@ -1380,10 +1390,9 @@ mod tests {
             path
         }
 
-        fn run(&self, on_document: impl FnMut(&str) + Send + 'static) {
-            let (tx, rx) = mpsc::channel();
+        fn options(&self) -> Options {
             let file = Config::default();
-            let opts = Options {
+            Options {
                 openvino_dir: None,
                 device: "CPU".into(),
                 default_device: "CPU".into(),
@@ -1395,7 +1404,12 @@ mod tests {
                 pinned: Pinned::default(),
                 status: self.status.clone(),
                 db: self.db(),
-            };
+            }
+        }
+
+        fn run(&self, on_document: impl FnMut(&str) + Send + 'static) {
+            let (tx, rx) = mpsc::channel();
+            let opts = self.options();
             let embedded = self.embedded.clone();
             let mut hook: Option<crate::ml::embed::OnDocument> = Some(Box::new(on_document));
             let worker = std::thread::spawn(move || {
@@ -1570,6 +1584,31 @@ mod tests {
         assert!(h.roots().is_empty());
         assert!(h.indexed().is_empty());
         assert_eq!(h.embedded.load(Ordering::Relaxed), 1);
+        assert!(!h.status.work.pending());
+    }
+
+    #[test]
+    fn a_query_is_answered_before_the_paths_still_waiting() {
+        let h = Harness::new("query-first");
+        h.status
+            .work
+            .changed((0..50).map(|i| h.root().join(format!("deleted{i}.md"))));
+        let (tx, rx) = mpsc::channel();
+        let (reply, mut answer) = oneshot::channel();
+        tx.send(Job::Match {
+            query: "apples".into(),
+            k: 1,
+            reply,
+        })
+        .unwrap();
+        drop(tx);
+        let status = h.status.clone();
+        let only_the_query_needs_the_model = move |_: &str| {
+            assert!(status.work.pending(), "every path was checked first");
+            Ok(FakeEmbed::default())
+        };
+        run_with(rx, h.options(), only_the_query_needs_the_model).unwrap();
+        assert!(answer.try_recv().unwrap().is_some());
         assert!(!h.status.work.pending());
     }
 

@@ -8,7 +8,9 @@
 
 use crate::index::{Hit, Kind};
 use image::{ImageDecoder, ImageReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 /// Cosine to a group's front, its best-scoring image, at which another
 /// joins it. The front is fixed: a centre that moved with each member let a
@@ -228,13 +230,10 @@ fn names_camera(exif: &[u8]) -> bool {
 /// The share of two images' THUMB-square grey thumbnails more than
 /// PIXEL_STEP apart; None if either doesn't decode.
 fn differing(a: &Path, b: &Path) -> Option<f32> {
-    let thumb = |p: &Path| -> Option<Vec<f32>> {
-        let bytes = std::fs::read(p).ok()?;
-        let rgb = crate::ml::vision::load(&bytes).ok()?;
-        let grey = image::DynamicImage::ImageRgb8(rgb).into_luma8();
-        let small =
-            image::imageops::resize(&grey, THUMB, THUMB, image::imageops::FilterType::Triangle);
-        Some(evened(small.pixels().map(|p| f32::from(p.0[0])).collect()))
+    static KEPT: Mutex<Thumbs> = Mutex::new(Thumbs::new());
+    let thumb = |p: &Path| {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        Some(evened(&kept.get(p, Stamp::of(p)?, grey_thumb)?))
     };
     let (a, b) = (thumb(a)?, thumb(b)?);
     let apart = a
@@ -245,9 +244,81 @@ fn differing(a: &Path, b: &Path) -> Option<f32> {
     Some(apart as f32 / a.len() as f32)
 }
 
+/// `path` decoded to a THUMB-square of grey levels.
+fn grey_thumb(path: &Path) -> Option<Arc<[u8]>> {
+    let bytes = std::fs::read(path).ok()?;
+    let rgb = crate::ml::vision::load(&bytes).ok()?;
+    let grey = image::DynamicImage::ImageRgb8(rgb).into_luma8();
+    let small = image::imageops::resize(&grey, THUMB, THUMB, image::imageops::FilterType::Triangle);
+    Some(small.into_raw().into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Stamp {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
+    }
+}
+
+/// Thumbnails kept in memory: 64 KiB each, room for a few queries' images.
+const KEPT_THUMBS: usize = 128;
+
+struct Kept {
+    path: PathBuf,
+    stamp: Stamp,
+    /// None for an image that doesn't decode, so it isn't tried again either.
+    thumb: Option<Arc<[u8]>>,
+}
+
+/// Thumbnails already drawn, the last used at the end: every keystroke compares
+/// much the same images, and decoding one takes tens of milliseconds (pinned by
+/// `tests::an_unchanged_image_is_decoded_once`,
+/// `tests::a_changed_image_is_decoded_again`,
+/// `tests::the_thumbnail_unused_longest_goes_first`).
+struct Thumbs(Vec<Kept>);
+
+impl Thumbs {
+    const fn new() -> Self {
+        Thumbs(Vec::new())
+    }
+
+    fn get(
+        &mut self,
+        path: &Path,
+        stamp: Stamp,
+        draw: impl FnOnce(&Path) -> Option<Arc<[u8]>>,
+    ) -> Option<Arc<[u8]>> {
+        let had = self.0.iter().position(|k| k.path == path);
+        let kept = match had.map(|i| self.0.remove(i)) {
+            Some(k) if k.stamp == stamp => k,
+            _ => Kept {
+                path: path.to_owned(),
+                stamp,
+                thumb: draw(path),
+            },
+        };
+        let thumb = kept.thumb.clone();
+        if self.0.len() == KEPT_THUMBS {
+            self.0.remove(0);
+        }
+        self.0.push(kept);
+        thumb
+    }
+}
+
 /// `grey` with its brightness and contrast evened out: mean 0, standard
 /// deviation SPREAD. An edit that brightens a photo then changes few pixels.
-fn evened(mut grey: Vec<f32>) -> Vec<f32> {
+fn evened(grey: &[u8]) -> Vec<f32> {
+    let mut grey: Vec<f32> = grey.iter().map(|&p| f32::from(p)).collect();
     let n = grey.len() as f32;
     let mean = grey.iter().sum::<f32>() / n;
     let sd = (grey.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / n).sqrt();
@@ -432,6 +503,51 @@ mod tests {
         assert!(differing(&base, &brighter).unwrap() <= MAX_DIFFERING);
         assert!(differing(&base, &changed).unwrap() > MAX_DIFFERING);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn stamp(len: u64) -> Stamp {
+        Stamp {
+            modified: SystemTime::UNIX_EPOCH,
+            len,
+        }
+    }
+
+    /// Whether asking for `path` drew it, rather than finding it kept.
+    fn draws(thumbs: &mut Thumbs, path: &str, stamp: Stamp) -> bool {
+        let mut drew = false;
+        thumbs.get(Path::new(path), stamp, |_| {
+            drew = true;
+            None
+        });
+        drew
+    }
+
+    #[test]
+    fn an_unchanged_image_is_decoded_once() {
+        let mut thumbs = Thumbs::new();
+        assert!(draws(&mut thumbs, "/a.png", stamp(1)));
+        assert!(!draws(&mut thumbs, "/a.png", stamp(1)));
+    }
+
+    #[test]
+    fn a_changed_image_is_decoded_again() {
+        let mut thumbs = Thumbs::new();
+        assert!(draws(&mut thumbs, "/a.png", stamp(1)));
+        assert!(draws(&mut thumbs, "/a.png", stamp(2)));
+        assert!(!draws(&mut thumbs, "/a.png", stamp(2)));
+    }
+
+    #[test]
+    fn the_thumbnail_unused_longest_goes_first() {
+        let mut thumbs = Thumbs::new();
+        for i in 0..KEPT_THUMBS {
+            draws(&mut thumbs, &format!("/{i}.png"), stamp(1));
+        }
+        assert!(!draws(&mut thumbs, "/0.png", stamp(1)));
+        assert!(draws(&mut thumbs, "/one more.png", stamp(1)));
+        assert_eq!(thumbs.0.len(), KEPT_THUMBS);
+        assert!(!draws(&mut thumbs, "/0.png", stamp(1)), "just used");
+        assert!(draws(&mut thumbs, "/1.png", stamp(1)));
     }
 
     #[test]
