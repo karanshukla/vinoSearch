@@ -406,20 +406,31 @@ pub fn walk<'a>(root: &Path, ex: &'a Excludes) -> impl Iterator<Item = walkdir::
         .filter_map(|e| e.map_err(|e| eprintln!("skip: {e}")).ok())
 }
 
-fn like_under(dir: &str) -> String {
-    format!(
-        "{}/%",
-        dir.replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    )
+/// The bounds of every path under `dir`, `from` included and `to` not: `0` is the
+/// character after `/`. A range rather than `LIKE`, which ignores case and can't use
+/// the index on `path` (pinned by
+/// `tests::removing_a_directory_leaves_one_that_differs_only_in_case`,
+/// `tests::removing_a_directory_leaves_its_siblings`).
+struct Under {
+    from: String,
+    to: String,
+}
+
+impl Under {
+    fn new(dir: &Path) -> Self {
+        let dir = dir.to_string_lossy();
+        Under {
+            from: format!("{dir}/"),
+            to: format!("{dir}0"),
+        }
+    }
 }
 
 pub fn remove(conn: &Connection, path: &Path) -> Result<usize> {
-    let p = path.to_string_lossy();
+    let under = Under::new(path);
     let n = conn.execute(
-        "DELETE FROM files WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
-        params![p, like_under(&p)],
+        "DELETE FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)",
+        params![path.to_string_lossy(), under.from, under.to],
     )?;
     Ok(n)
 }
@@ -1377,9 +1388,10 @@ pub(crate) fn stamp_of(meta: &fs::Metadata) -> Option<(i64, i64)> {
 }
 
 pub fn stamps_under(conn: &Connection, root: &Path) -> Result<HashMap<String, (i64, i64)>> {
+    let under = Under::new(root);
     let mut stmt =
-        conn.prepare("SELECT path, mtime, size FROM files WHERE path LIKE ?1 ESCAPE '\\'")?;
-    let rows = stmt.query_map([like_under(&root.to_string_lossy())], |r| {
+        conn.prepare("SELECT path, mtime, size FROM files WHERE path >= ?1 AND path < ?2")?;
+    let rows = stmt.query_map([under.from, under.to], |r| {
         Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?)))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1508,9 +1520,10 @@ impl Stats {
 }
 
 fn remove_unseen_under(conn: &Connection, root: &Path, seen: &HashSet<String>) -> Result<usize> {
+    let under = Under::new(root);
     let gone: Vec<String> = conn
-        .prepare("SELECT path FROM files WHERE path LIKE ?1 ESCAPE '\\'")?
-        .query_map([like_under(&root.to_string_lossy())], |r| r.get(0))?
+        .prepare("SELECT path FROM files WHERE path >= ?1 AND path < ?2")?
+        .query_map([under.from, under.to], |r| r.get(0))?
         .filter_map(Result::ok)
         .filter(|p: &String| !seen.contains(p))
         .collect();
@@ -1544,13 +1557,14 @@ pub fn forget(conn: &Connection, root: &Path) -> Result<usize> {
                 .iter()
                 .any(|r| p.starts_with(r) && !skipped_under(r, p))
         };
-        let under: Vec<String> = conn
-            .prepare("SELECT path FROM files WHERE path LIKE ?1 ESCAPE '\\'")?
-            .query_map([like_under(&root.to_string_lossy())], |r| r.get(0))?
+        let under = Under::new(root);
+        let inside: Vec<String> = conn
+            .prepare("SELECT path FROM files WHERE path >= ?1 AND path < ?2")?
+            .query_map([under.from, under.to], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let tx = conn.unchecked_transaction()?;
         let mut n = 0;
-        for p in under.iter().filter(|p| !covered(Path::new(p))) {
+        for p in inside.iter().filter(|p| !covered(Path::new(p))) {
             n += tx.execute("DELETE FROM files WHERE path = ?1", [p])?;
         }
         tx.commit()?;
@@ -1786,6 +1800,36 @@ mod tests {
         );
         assert_eq!(recent_files(&conn, 10, exists).unwrap().len(), 4);
         assert!(recent_files(&conn, 0, exists).unwrap().is_empty());
+    }
+
+    fn left_after_removing_docs(others: &[&str]) -> Vec<String> {
+        let dir = Scratch::new("remove-range");
+        let conn = dir.db();
+        add_file(&conn, "/h/docs/a.md", &[0]);
+        for p in others {
+            add_file(&conn, p, &[0]);
+        }
+        assert_eq!(remove(&conn, Path::new("/h/docs")).unwrap(), 1);
+        let mut paths: Vec<String> = stamps_under(&conn, Path::new("/h"))
+            .unwrap()
+            .into_keys()
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn removing_a_directory_leaves_one_that_differs_only_in_case() {
+        assert_eq!(
+            left_after_removing_docs(&["/h/Docs/a.md"]),
+            ["/h/Docs/a.md"]
+        );
+    }
+
+    #[test]
+    fn removing_a_directory_leaves_its_siblings() {
+        let siblings = ["/h/docs-old/a.md", "/h/docs.md", "/h/docs0/a.md"];
+        assert_eq!(left_after_removing_docs(&siblings), siblings);
     }
 
     #[test]
