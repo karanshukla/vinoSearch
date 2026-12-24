@@ -11,7 +11,7 @@
 //! after `HIDE_AFTER` quiet ones, so one changed file doesn't flash it. It
 //! stays Active while paused with work left, to offer Resume.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -101,6 +101,24 @@ impl Shown {
     }
 }
 
+/// What the tray was last given. Each update wakes ksni's threads and compares the whole menu, so
+/// one that changes nothing is skipped.
+#[derive(Default)]
+struct Given(Option<(View, bool)>);
+
+impl Given {
+    /// Whether to give the tray `view` and `active`: they're new, or a click changed the tray's
+    /// own copy since (pinned by `tests::the_tray_is_updated_only_for_a_change_or_a_click`).
+    fn next(&mut self, view: &View, active: bool, clicked: bool) -> bool {
+        let new = Some((view.clone(), active));
+        if !clicked && self.0 == new {
+            return false;
+        }
+        self.0 = new;
+        true
+    }
+}
+
 fn wanted(status: &Status) -> bool {
     status.indexing() || (status.paused.load(Ordering::Relaxed) && status.work.pending())
 }
@@ -111,6 +129,8 @@ struct Tray {
     quit: Quit,
     view: View,
     active: bool,
+    /// Pause or Resume was clicked, which sets `view` here.
+    clicked: Arc<AtomicBool>,
 }
 
 impl ksni::Tray for Tray {
@@ -181,6 +201,7 @@ impl ksni::Tray for Tray {
                         let _ = tray.jobs.send(Job::Retry);
                     }
                     tray.view = View::of(&tray.status);
+                    tray.clicked.store(true, Ordering::Relaxed);
                 }),
                 ..Default::default()
             }
@@ -217,12 +238,14 @@ impl ksni::Tray for Tray {
 /// Register the item and keep it current for the runner's life.
 pub fn spawn(status: Arc<Status>, jobs: std::sync::mpsc::Sender<Job>, quit: Quit) {
     use ksni::blocking::TrayMethods;
+    let clicked = Arc::new(AtomicBool::new(false));
     let tray = Tray {
         status: status.clone(),
         jobs,
         quit,
         view: View::of(&status),
         active: false,
+        clicked: clicked.clone(),
     };
     // A Flatpak may not own the item's well-known name.
     let handle = match tray
@@ -238,10 +261,15 @@ pub fn spawn(status: Arc<Status>, jobs: std::sync::mpsc::Sender<Job>, quit: Quit
     };
     std::thread::spawn(move || {
         let mut shown = Shown::default();
+        let mut given = Given::default();
         loop {
             std::thread::sleep(POLL);
             shown.next(wanted(&status));
+            let clicked = clicked.swap(false, Ordering::Relaxed);
             let (view, active) = (View::of(&status), shown.up);
+            if !given.next(&view, active, clicked) {
+                continue;
+            }
             handle.update(|tray| {
                 if tray.view != view || tray.active != active {
                     tray.view = view;
@@ -284,6 +312,23 @@ mod tests {
         }
         assert!(s.next(false));
         assert!(!s.up);
+    }
+
+    #[test]
+    fn the_tray_is_updated_only_for_a_change_or_a_click() {
+        let status = Status::new("CPU");
+        let mut g = Given::default();
+        let v = View::of(&status);
+        assert!(g.next(&v, false, false), "the first reading");
+        assert!(!g.next(&v, false, false));
+        assert!(g.next(&v, true, false), "the icon came up");
+        assert!(!g.next(&v, true, false));
+        assert!(
+            g.next(&v, true, true),
+            "paused by a click, resumed elsewhere before this reading"
+        );
+        status.paused.store(true, Ordering::Relaxed);
+        assert!(g.next(&View::of(&status), true, false));
     }
 
     #[test]
