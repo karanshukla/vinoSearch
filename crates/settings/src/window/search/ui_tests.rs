@@ -21,6 +21,8 @@ struct Fake {
 }
 
 impl Source for Fake {
+    fn prepare(&mut self) {}
+
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String> {
         self.asked
             .lock()

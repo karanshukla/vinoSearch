@@ -32,6 +32,9 @@ use std::time::{Duration, Instant};
 /// model's idle unload.
 const DOCS_HOLD: Duration = Duration::from_secs(60);
 
+/// How long a model loaded for a search that never came stays.
+const WARM_HOLD: Duration = Duration::from_secs(60);
+
 pub enum Job {
     /// Skipped if the reply is canceled by the time it's taken: a launcher
     /// sends one per keystroke, and has typed past it (pinned by
@@ -41,6 +44,9 @@ pub enum Job {
         k: usize,
         reply: oneshot::Sender<Vec<Hit>>,
     },
+    /// A search is likely soon: load the model for it (pinned by
+    /// `tests::a_model_loaded_ahead_is_there_for_the_search`).
+    Warm,
     Wake,
     /// The model may load now, or indexing resumed: run what waited.
     Retry,
@@ -419,7 +425,8 @@ fn wait_for_key(
                     Ok(Job::Match { reply, .. }) => {
                         let _ = reply.send(Vec::new());
                     }
-                    Ok(Job::Wake | Job::Retry) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Ok(Job::Warm | Job::Wake | Job::Retry)
+                    | Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return true,
                 }
             }
@@ -443,6 +450,7 @@ fn wait_for_key(
                 Ok(Job::Match { reply, .. }) => {
                     let _ = reply.send(Vec::new());
                 }
+                Ok(Job::Warm) => {}
                 Ok(Job::Wake | Job::Retry) => {
                     if let Some(w) = status.pending.take_encryption() {
                         *want = w;
@@ -784,6 +792,8 @@ struct Worker<E, L> {
     did_work: bool,
     /// The model's last use: the idle unload counts from it.
     last_job: Instant,
+    /// Loaded by a Warm and not used since: unloaded after WARM_HOLD.
+    unused: bool,
     free_docs: Option<Instant>,
 }
 
@@ -839,6 +849,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             run: index::Stats::default(),
             did_work: false,
             last_job: Instant::now(),
+            unused: false,
             free_docs: None,
         })
     }
@@ -1011,6 +1022,13 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         }
     }
 
+    /// How long the model stays after `last_job`; None keeps it (pinned by
+    /// `tests::a_model_no_search_came_for_is_unloaded_sooner`).
+    fn hold(&self) -> Option<Duration> {
+        self.idle
+            .map(|d| if self.unused { d.min(WARM_HOLD) } else { d })
+    }
+
     fn wait_for_job(&mut self) -> Waited {
         if let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored()) {
             return match self.jobs.try_recv() {
@@ -1024,8 +1042,8 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                 }
             };
         }
-        let unload_at = self
-            .idle
+        let hold = self.hold();
+        let unload_at = hold
             .filter(|_| self.loaded.is_some())
             .map(|d| self.last_job + d);
         let free_at = self.free_docs.filter(|_| self.loaded.is_some());
@@ -1040,7 +1058,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 self.free_docs = None;
                 if Some(at) == unload_at {
-                    let after = self.idle.unwrap_or_default().as_secs();
+                    let after = hold.unwrap_or_default().as_secs();
                     self.unload(&format!("idle for {after}s"));
                 } else if let Some(l) = self.loaded.as_mut()
                     && l.emb.release_documents()
@@ -1072,12 +1090,22 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                 }
                 answer(&self.conn, emb, vectors, &query, k, reply);
                 self.last_job = Instant::now();
+                self.unused = false;
                 // A query too long for the query stage compiled the document
                 // stage: free it as after indexing.
                 if emb.has_documents() && !had_docs {
                     self.free_docs = Some(Instant::now() + DOCS_HOLD);
                 }
             }
+            Job::Warm if self.loaded.is_some() => {}
+            Job::Warm => match self.load() {
+                Ok(()) => {
+                    self.status.waiting_model.store(false, Ordering::Relaxed);
+                    self.last_job = Instant::now();
+                    self.unused = true;
+                }
+                Err(e) => eprintln!("loading model: {e:#}"),
+            },
             Job::Wake => {}
             Job::Retry => {
                 self.rest_ready = true;
@@ -1177,7 +1205,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                     Job::Match { query, k, reply } => {
                         idle.normal(|| answer(conn, emb, vectors, &query, k, reply));
                     }
-                    Job::Wake => {}
+                    Job::Warm | Job::Wake => {}
                     Job::Retry => retried = true,
                 }
             }
@@ -1246,6 +1274,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             self.free_docs = Some(Instant::now() + DOCS_HOLD);
         }
         self.last_job = Instant::now();
+        self.unused = false;
     }
 }
 
@@ -1691,6 +1720,64 @@ mod tests {
             loads.load(Ordering::Relaxed),
             searched.load(Ordering::Relaxed),
         )
+    }
+
+    #[test]
+    fn a_model_loaded_ahead_is_there_for_the_search() {
+        let h = Harness::new("warm");
+        let (tx, rx) = mpsc::channel();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let l = loads.clone();
+        let opts = h.options();
+        let worker = std::thread::spawn(move || {
+            run_with(rx, opts, move |_| {
+                l.fetch_add(1, Ordering::Relaxed);
+                Ok(FakeEmbed::default())
+            })
+        });
+        tx.send(Job::Warm).unwrap();
+        tx.send(Job::Warm).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !h.status.loaded.load(Ordering::Relaxed) {
+            assert!(Instant::now() < deadline, "never loaded");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (reply, answer) = oneshot::channel();
+        tx.send(Job::Match {
+            query: "apple".into(),
+            k: 1,
+            reply,
+        })
+        .unwrap();
+        zbus::block_on(answer).unwrap();
+        drop(tx);
+        worker.join().unwrap().unwrap();
+        assert_eq!(loads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_model_no_search_came_for_is_unloaded_sooner() {
+        let h = Harness::new("warm-hold");
+        let (_tx, rx) = mpsc::channel();
+        let mut opts = h.options();
+        let idle = Duration::from_secs(300);
+        opts.idle = Some(idle);
+        let mut w = Worker::start(rx, opts, |_| Ok(FakeEmbed::default())).unwrap();
+        w.take_job(Job::Warm);
+        assert_eq!(w.hold(), Some(WARM_HOLD));
+        let (reply, _answer) = oneshot::channel();
+        w.take_job(Job::Match {
+            query: "apple".into(),
+            k: 1,
+            reply,
+        });
+        assert_eq!(w.hold(), Some(idle));
+        w.take_job(Job::Warm);
+        assert_eq!(w.hold(), Some(idle), "already loaded and used");
+        w.unload("test");
+        w.idle = None;
+        w.take_job(Job::Warm);
+        assert_eq!(w.hold(), None, "kept loaded when the setting says so");
     }
 
     #[test]
