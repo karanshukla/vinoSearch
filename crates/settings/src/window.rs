@@ -397,7 +397,7 @@ impl SettingsWindow {
         };
         std::thread::spawn(move || {
             let answer = portal::pick_folder(title).map_err(|e| format!("{e:#}"));
-            *picked.lock().unwrap() = Some((target, answer));
+            *picked.lock().unwrap_or_else(|e| e.into_inner()) = Some((target, answer));
             ctx.request_repaint();
         });
     }
@@ -542,14 +542,29 @@ impl SettingsWindow {
         }
         self.focused = focused;
         self.take_picked_folder();
-        let shared = self.link.shared.lock().unwrap().clone();
+        let shared = self
+            .link
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Some(refused) = shared.refused {
-            self.link.shared.lock().unwrap().refused = None;
+            self.link
+                .shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .refused = None;
             self.show_refusal(refused);
         }
         name_like_the_title_bar(ctx);
         if self.confirm.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.confirm = None;
+        }
+        if ctx.input(|i| {
+            let ctrl = i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt;
+            ctrl && (i.key_pressed(egui::Key::W) || i.key_pressed(egui::Key::Q))
+        }) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         let p = theme::palette(ctx);
@@ -766,7 +781,7 @@ impl SettingsWindow {
         if !self.idle_dirty {
             self.reload_config();
         }
-        let mut integration = self.integration.lock().unwrap();
+        let mut integration = self.integration.lock().unwrap_or_else(|e| e.into_inner());
         if !integration.running {
             let output = integration.output.take();
             *integration = integration::State {
@@ -777,7 +792,7 @@ impl SettingsWindow {
     }
 
     fn take_picked_folder(&mut self) {
-        let picked = self.picked.lock().unwrap().take();
+        let picked = self.picked.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some((target, answer)) = picked {
             self.picking = false;
             match answer {
@@ -790,7 +805,18 @@ impl SettingsWindow {
 }
 
 pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
-    let page = page.and_then(Page::parse);
+    let page = match page {
+        None => None,
+        Some(name) => match Page::parse(name) {
+            Some(p) => Some(p),
+            None => {
+                eprintln!(
+                    "vinosearch-settings: unknown page {name:?} (expected one of: index, folders, file-types, search, security, model, hardware, integration, about)"
+                );
+                return ExitCode::from(2);
+            }
+        },
+    };
     let app_title_bar = vino_ui::window::app_title_bar();
     let options = vino_ui::eframe::NativeOptions {
         viewport: vino_ui::window::viewport(

@@ -92,7 +92,7 @@ impl Pending {
         let to_estimate = path.to_owned();
         std::thread::spawn(move || {
             let got = estimator(&to_estimate);
-            *out.lock().unwrap() = Some(got);
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
         });
         Pending {
             path: path.to_owned(),
@@ -101,7 +101,10 @@ impl Pending {
     }
 
     fn answer(&self) -> Option<Result<Answer, String>> {
-        self.answer.lock().unwrap().clone()
+        self.answer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 

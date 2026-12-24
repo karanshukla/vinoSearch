@@ -47,7 +47,9 @@ impl Default for Thumbs {
             let cache = cache_dir();
             while let Ok(path) = rx.recv() {
                 let image = load(cache.as_deref(), Path::new(&path)).ok();
-                out.lock().unwrap().push((path, image));
+                out.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((path, image));
                 if let Some(ctx) = wake.get() {
                     ctx.request_repaint();
                 }
@@ -66,7 +68,12 @@ impl Thumbs {
     /// `path`'s thumbnail, asked for the first time it is wanted.
     pub fn get(&mut self, ctx: &egui::Context, path: &str) -> &Thumb {
         let _ = self.ctx.set(ctx.clone());
-        for (done, image) in self.done.lock().unwrap().drain(..) {
+        for (done, image) in self
+            .done
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
             let thumb = match image {
                 Some(image) => Thumb::Ready(ctx.load_texture(
                     format!("thumb:{done}"),

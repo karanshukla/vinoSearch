@@ -532,7 +532,8 @@ fn a_selected_result_opens_at_its_match_its_folder_or_copies() {
         .click();
     asked(&asked_, &mut h, &Ask::Copy("/srv/notes/budget.pdf".into()));
     until(&mut h, "the copy notice", |w| {
-        w.notice.as_deref() == Some("Copied budget.pdf")
+        w.notice.as_ref().map(|(tone, msg)| (*tone, msg.as_str()))
+            == Some((widgets::Tone::Info, "Copied budget.pdf"))
     });
 
     std::fs::remove_dir_all(dir).unwrap();

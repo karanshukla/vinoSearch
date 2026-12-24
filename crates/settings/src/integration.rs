@@ -139,7 +139,7 @@ fn args(switch: Switch, on: bool) -> Vec<&'static str> {
 }
 
 pub fn run(state: Arc<Mutex<State>>, ctx: &egui::Context, switch: Switch, on: bool) {
-    state.lock().unwrap().running = true;
+    state.lock().unwrap_or_else(|e| e.into_inner()).running = true;
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let args = args(switch, on);
@@ -154,7 +154,7 @@ pub fn run(state: Arc<Mutex<State>>, ctx: &egui::Context, switch: Switch, on: bo
             }
             Err(e) => format!("Could not run vinosearch: {e}"),
         };
-        let mut s = state.lock().unwrap();
+        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         *s = State {
             output: Some(output),
             ..State::read()

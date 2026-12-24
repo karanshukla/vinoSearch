@@ -145,7 +145,7 @@ impl Link {
             };
             source.prepare();
             if let Ok(roots) = source.roots() {
-                out.lock().unwrap().roots = roots;
+                out.lock().unwrap_or_else(|e| e.into_inner()).roots = roots;
                 repaint();
             }
             while let Ok(ask) = rx.recv() {
@@ -197,7 +197,7 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
     let (result, done) = match ask {
         Ask::Search(n, query) => {
             let found = source.search(&query);
-            out.lock().unwrap().results = Some((n, found));
+            out.lock().unwrap_or_else(|e| e.into_inner()).results = Some((n, found));
             return;
         }
         Ask::Open(path, at) => (source.open(&path, at), None),
@@ -208,7 +208,7 @@ fn run(source: &mut impl Source, out: &Mutex<Answers>, ask: Ask) {
             (source.copy(&path), Some(done))
         }
     };
-    let mut out = out.lock().unwrap();
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
     match result {
         Ok(()) => out.done = done,
         Err(e) => out.refused = Some(e),

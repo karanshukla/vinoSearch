@@ -26,7 +26,7 @@ pub struct Report {
 }
 
 pub fn run(state: Arc<Mutex<State>>, ctx: &egui::Context) {
-    state.lock().unwrap().running = true;
+    state.lock().unwrap_or_else(|e| e.into_inner()).running = true;
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let report = match Command::new(vinosearch()).arg("doctor").output() {
@@ -49,7 +49,7 @@ pub fn run(state: Arc<Mutex<State>>, ctx: &egui::Context) {
                 error: Some(format!("Could not run vinosearch: {e}")),
             },
         };
-        *state.lock().unwrap() = State {
+        *state.lock().unwrap_or_else(|e| e.into_inner()) = State {
             running: false,
             report: Some(report),
         };

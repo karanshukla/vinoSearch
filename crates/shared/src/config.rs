@@ -445,13 +445,13 @@ impl Config {
             "text",
             "min_score",
             f.text.min_score.map(shortest_decimal),
-        );
+        )?;
         set(
             &mut doc,
             "images",
             "enabled",
             f.images.enabled.map(toml_edit::value),
-        );
+        )?;
         set(
             &mut doc,
             "images",
@@ -459,74 +459,74 @@ impl Config {
             f.images.extensions.as_ref().map(|l| {
                 toml_edit::value(l.iter().map(String::as_str).collect::<toml_edit::Array>())
             }),
-        );
+        )?;
         set(
             &mut doc,
             "images",
             "min_score",
             f.images.min_score.map(shortest_decimal),
-        );
+        )?;
         set(
             &mut doc,
             "documents",
             "enabled",
             f.documents.enabled.map(toml_edit::value),
-        );
+        )?;
         set(
             &mut doc,
             "code",
             "enabled",
             f.code.enabled.map(toml_edit::value),
-        );
+        )?;
         set(
             &mut doc,
             "code",
             "min_score",
             f.code.min_score.map(shortest_decimal),
-        );
+        )?;
         set(
             &mut doc,
             "sessions",
             "enabled",
             f.sessions.enabled.map(toml_edit::value),
-        );
+        )?;
         set(
             &mut doc,
             "media",
             "enabled",
             f.media.enabled.map(toml_edit::value),
-        );
+        )?;
         set(
             &mut doc,
             "media",
             "min_score",
             f.media.min_score.map(shortest_decimal),
-        );
+        )?;
         set(
             &mut doc,
             "media",
             "max_minutes",
             f.media.max_minutes.map(minutes_as_written),
-        );
+        )?;
         set(
             &mut doc,
             "media",
             "max_hours",
             f.media.max_hours.map(shortest_decimal),
-        );
+        )?;
         let e = &self.encryption;
         set_table(
             &mut doc,
             "encryption",
             "enabled",
             e.enabled.map(toml_edit::value),
-        );
+        )?;
         set_table(
             &mut doc,
             "encryption",
             "allow_host_key",
             e.allow_host_key.map(toml_edit::value),
-        );
+        )?;
         let dir = path.parent().context("config path has no directory")?;
         fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
         let tmp = tmp_path_of_this_save(path);
@@ -591,10 +591,11 @@ fn shortest_decimal(s: f32) -> toml_edit::Item {
 
 /// Assigning the value alone keeps the comments around its key (pinned by
 /// `tests::saving_keeps_comments_and_round_trips`).
-fn replace_keeping_comments(old: &mut toml_edit::Item, new: toml_edit::Item) {
-    let decor = old.as_value().unwrap().decor().clone();
+fn replace_keeping_comments(old: &mut toml_edit::Item, mut new: toml_edit::Item) {
+    if let (Some(old_val), Some(new_val)) = (old.as_value(), new.as_value_mut()) {
+        *new_val.decor_mut() = old_val.decor().clone();
+    }
     *old = new;
-    *old.as_value_mut().unwrap().decor_mut() = decor;
 }
 
 fn set_table(
@@ -602,7 +603,7 @@ fn set_table(
     table: &str,
     key: &str,
     value: Option<toml_edit::Item>,
-) {
+) -> Result<()> {
     let Some(value) = value else {
         if let Some(t) = doc.get_mut(table).and_then(|i| i.as_table_like_mut()) {
             t.remove(key);
@@ -610,22 +611,28 @@ fn set_table(
                 doc.remove(table);
             }
         }
-        return;
+        return Ok(());
     };
     let t = doc
         .entry(table)
         .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_like_mut()
-        .expect("a table");
+        .with_context(|| format!("[{table}] in config.toml must be a table"))?;
     match t.get_mut(key) {
         Some(old) if old.is_value() => replace_keeping_comments(old, value),
         _ => {
             t.insert(key, value);
         }
     }
+    Ok(())
 }
 
-fn set(doc: &mut toml_edit::DocumentMut, format: &str, key: &str, value: Option<toml_edit::Item>) {
+fn set(
+    doc: &mut toml_edit::DocumentMut,
+    format: &str,
+    key: &str,
+    value: Option<toml_edit::Item>,
+) -> Result<()> {
     let Some(value) = value else {
         if let Some(formats) = doc.get_mut("formats").and_then(|i| i.as_table_like_mut()) {
             if let Some(t) = formats.get_mut(format).and_then(|i| i.as_table_like_mut()) {
@@ -638,7 +645,7 @@ fn set(doc: &mut toml_edit::DocumentMut, format: &str, key: &str, value: Option<
                 doc.remove("formats");
             }
         }
-        return;
+        return Ok(());
     };
     let formats = doc.entry("formats").or_insert_with(|| {
         let mut t = toml_edit::Table::new();
@@ -647,19 +654,19 @@ fn set(doc: &mut toml_edit::DocumentMut, format: &str, key: &str, value: Option<
     });
     let t = formats
         .as_table_like_mut()
-        .expect("formats is a table")
+        .context("[formats] in config.toml must be a table")?
         .entry(format)
         .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
-    match t
+    let table = t
         .as_table_like_mut()
-        .expect("a format is a table")
-        .get_mut(key)
-    {
+        .with_context(|| format!("[formats.{format}] in config.toml must be a table"))?;
+    match table.get_mut(key) {
         Some(old) if old.is_value() => replace_keeping_comments(old, value),
         _ => {
-            t.as_table_like_mut().unwrap().insert(key, value);
+            table.insert(key, value);
         }
     }
+    Ok(())
 }
 
 /// `~/x` against `home`, absolute and free of `.`/`..`, its longest existing
@@ -1092,5 +1099,27 @@ mod tests {
     fn a_missing_file_is_the_defaults() {
         let c = Config::load(Path::new("/nonexistent-dir/config.toml")).unwrap();
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn saving_returns_an_error_when_formats_is_not_a_table() {
+        let dir = std::env::temp_dir().join(format!(
+            "vinosearch-malformed-formats-{}",
+            std::process::id()
+        ));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).unwrap();
+        let mut c = Config::default();
+        c.formats.images.enabled = Some(true);
+
+        fs::write(&path, "formats = \"oops\"\n").unwrap();
+        let err = c.save(&path).unwrap_err();
+        assert!(format!("{err:#}").contains("[formats]"), "{err:#}");
+
+        fs::write(&path, "[formats]\nimages = \"oops\"\n").unwrap();
+        let err = c.save(&path).unwrap_err();
+        assert!(format!("{err:#}").contains("[formats.images]"), "{err:#}");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
