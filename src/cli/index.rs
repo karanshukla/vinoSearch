@@ -105,7 +105,8 @@ fn index_rest_of_long_documents(
 ) -> Result<()> {
     let t0 = Instant::now();
     let mut chunks = 0;
-    while let Some(rest) = index::index_rest(conn, emb, &s.types, &mut |_, _| Ok(()))? {
+    let mut ahead = index::ReadAhead::default();
+    while let Some(rest) = index::index_rest(conn, emb, &s.types, &mut ahead, &mut |_, _| Ok(()))? {
         if let index::Rest::Parts {
             path,
             done,

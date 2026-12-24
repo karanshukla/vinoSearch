@@ -219,7 +219,7 @@ pub fn unit(path: &Path) -> &'static str {
     }
 }
 
-fn paged(path: &Path) -> bool {
+pub(crate) fn paged(path: &Path) -> bool {
     matches!(unit(path), "page" | "slide" | "chapter")
 }
 

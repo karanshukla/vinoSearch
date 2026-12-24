@@ -212,7 +212,15 @@ fn a_long_text_goes_in_by_runs_of_parts() {
     assert!(*total as usize > PARTS_AT_ONCE);
 
     let mut runs = 0;
-    while let Some(rest) = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(())).unwrap() {
+    while let Some(rest) = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    {
         assert!(matches!(rest, Rest::Parts { .. }));
         runs += 1;
         assert!(runs < 10);
@@ -234,9 +242,13 @@ fn a_long_text_changed_between_runs_is_indexed_afresh() {
     assert_eq!(partial(&conn, 10).unwrap().len(), 1);
 
     fs::write(&book, "short now\n").unwrap();
-    let rest = index_rest(&mut conn, &mut emb, &FileTypes::default(), &mut |_, _| {
-        Ok(())
-    })
+    let rest = index_rest(
+        &mut conn,
+        &mut emb,
+        &FileTypes::default(),
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
     .unwrap()
     .unwrap();
     assert!(matches!(rest, Rest::Again(ref p) if p == book.to_str().unwrap()));
@@ -591,10 +603,16 @@ fn media_goes_in_by_slices_from_index_rest() {
     assert!(has_partial(&conn, true).unwrap());
 
     let mut n = 0;
-    let stopped = index_rest(&mut conn, &mut emb, &types, &mut |_, _| {
-        n += 1;
-        if n == 3 { bail!("stop") } else { Ok(()) }
-    });
+    let stopped = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| {
+            n += 1;
+            if n == 3 { bail!("stop") } else { Ok(()) }
+        },
+    );
     assert!(stopped.is_err());
     assert!(
         media_chunks(&conn, &path).is_empty(),
@@ -602,9 +620,15 @@ fn media_goes_in_by_slices_from_index_rest() {
     );
     assert_eq!(partial(&conn, 10).unwrap()[0].1, 0);
 
-    let first = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
-        .unwrap()
-        .unwrap();
+    let first = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    .unwrap();
     assert!(
         matches!(
             first,
@@ -616,9 +640,15 @@ fn media_goes_in_by_slices_from_index_rest() {
         ),
         "{first:?}"
     );
-    let rest = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
-        .unwrap()
-        .unwrap();
+    let rest = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    .unwrap();
     assert!(
         matches!(
             rest,
@@ -685,9 +715,15 @@ fn media_waits_for_documents() {
     let types = media_on(None);
     check(&mut conn, &mut emb, &t, &types);
     assert!(has_partial(&conn, false).unwrap());
-    let next = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
-        .unwrap()
-        .unwrap();
+    let next = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    .unwrap();
     assert!(
         matches!(next, Rest::Parts { ref path, .. } if path == book.to_str().unwrap()),
         "the book goes first, whichever id it has"
@@ -742,7 +778,10 @@ fn tone(t: &Tree, name: &str, hz: u32, seconds: u32) -> Option<PathBuf> {
 
 /// The next slice of whatever waits, which must not fail.
 fn slice(conn: &mut Connection, emb: &mut FakeEmbed, types: &FileTypes) -> Option<Rest> {
-    index_rest(conn, emb, types, &mut |_, _| Ok(())).unwrap()
+    index_rest(conn, emb, types, &mut ReadAhead::default(), &mut |_, _| {
+        Ok(())
+    })
+    .unwrap()
 }
 
 #[test]
@@ -1038,7 +1077,13 @@ fn a_recording_the_model_fails_on_goes_behind_the_others() {
     assert_eq!(line(&conn), [a, b]);
 
     emb.audio_fails = true;
-    let failed = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()));
+    let failed = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    );
     assert!(format!("{:#}", failed.unwrap_err()).contains("degenerate"));
     assert_eq!(line(&conn), [b, a], "still waiting, but no longer first");
     emb.audio_fails = false;
@@ -1053,7 +1098,16 @@ fn a_recording_the_model_fails_on_goes_behind_the_others() {
     check(&mut conn, &mut emb, &t, &types);
     let before = line(&conn);
     assert_eq!(before.len(), 2, "{c:?} {d:?}");
-    assert!(index_rest(&mut conn, &mut emb, &types, &mut |_, _| bail!("stop")).is_err());
+    assert!(
+        index_rest(
+            &mut conn,
+            &mut emb,
+            &types,
+            &mut ReadAhead::default(),
+            &mut |_, _| bail!("stop")
+        )
+        .is_err()
+    );
     assert_eq!(
         line(&conn),
         before,
@@ -1443,9 +1497,15 @@ fn a_scanned_pdf_is_read_a_page_a_call_from_index_rest() {
     let key = scan.to_str().unwrap().to_owned();
     assert_eq!(partial(&conn, 10).unwrap(), [(key.clone(), 0, 3)]);
 
-    let first = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
-        .unwrap()
-        .unwrap();
+    let first = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    .unwrap();
     assert!(
         matches!(
             first,
@@ -1459,9 +1519,15 @@ fn a_scanned_pdf_is_read_a_page_a_call_from_index_rest() {
         "{first:?}"
     );
     assert_eq!(emb.ocr_reads, 1, "one page a call");
-    while index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))
-        .unwrap()
-        .is_some()
+    while index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    .is_some()
     {}
     assert_eq!(emb.ocr_reads, 3);
     assert!(partial(&conn, 10).unwrap().is_empty());
@@ -1496,7 +1562,15 @@ fn scans_come_after_long_documents_newest_first() {
     let types = documents_on();
     run_with(&mut conn, &mut emb, &t.root(), &types);
     let mut order: Vec<String> = Vec::new();
-    while let Some(rest) = index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(())).unwrap() {
+    while let Some(rest) = index_rest(
+        &mut conn,
+        &mut emb,
+        &types,
+        &mut ReadAhead::default(),
+        &mut |_, _| Ok(()),
+    )
+    .unwrap()
+    {
         let Rest::Parts { path, .. } = rest else {
             panic!("nothing changed: {rest:?}")
         };
