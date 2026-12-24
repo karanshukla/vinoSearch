@@ -646,6 +646,7 @@ impl Drop for Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
     fn clip(name: &str, video: bool, audio: bool) -> Option<std::path::PathBuf> {
         if !ffmpeg() {
@@ -945,10 +946,24 @@ mod tests {
         );
     }
 
+    /// Until `d` has something to read, so that a child slow to start on a busy machine isn't
+    /// taken for hung.
+    fn wait_for_output(d: &Decoder) {
+        let mut fd = libc::pollfd {
+            fd: d.stdout.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one pollfd, on a descriptor `d` holds open.
+        let ready = unsafe { libc::poll(&mut fd, 1, 30_000) };
+        assert_eq!(ready, 1, "nothing to read after 30 s");
+    }
+
     #[test]
     fn a_decoder_nobody_is_reading_isnt_taken_for_hung() {
         let mut d =
             Decoder::spawn(Command::new("yes"), Duration::from_millis(600), |_| None).unwrap();
+        wait_for_output(&d);
         let mut buf = [0u8; 16];
         assert_eq!(d.read_up_to(&mut buf).unwrap(), 16);
         let embedder_busy_past_the_stall = Duration::from_millis(1500);
