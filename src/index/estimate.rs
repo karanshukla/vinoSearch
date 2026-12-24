@@ -26,13 +26,16 @@ pub const INDEX_BYTES_PER_CHUNK: u64 = 4_970;
 /// File bytes per text chunk, per file, rounded up. `index::chunk` packs
 /// whole lines up to CHUNK_CHARS (900), so chunks run short of it: 25.5 MB
 /// of Rust, Python, Markdown and shell in 2,743 files made 30,733 chunks,
-/// 830 bytes each. 800 puts that estimate 8% high.
-const TEXT_BYTES_PER_CHUNK: u64 = 800;
+/// 830 bytes each. Holding chunks to the model's token limit took Markdown's
+/// from 777 to 691 bytes (170 files, 2026-12-24), so about 740 here; 710 errs
+/// a little high.
+const TEXT_BYTES_PER_CHUNK: u64 = 710;
 /// File bytes per code chunk. `code::chunk` ends chunks at definitions, so
 /// they run shorter than text's: 7.7 MiB of Rust, Python, TypeScript, Go,
-/// C and shell in 795 files made 12,550 chunks, 643 bytes each. 600 puts
-/// that estimate 7% high, as text's is.
-const CODE_BYTES_PER_CHUNK: u64 = 600;
+/// C and shell in 795 files made 12,550 chunks, 643 bytes each. The token
+/// limit took Rust and Python's from 637 to 513, so about 520 here; 490 errs
+/// a little high, as text's does.
+const CODE_BYTES_PER_CHUNK: u64 = 490;
 /// Media file bytes per chunk, a guess: video at about 1 GB an hour makes
 /// some 360 sound windows and 240 to 360 frames an hour, so ~1.5 MB
 /// a chunk. Audio alone is far smaller per hour, so its estimate errs long.
@@ -343,8 +346,8 @@ mod tests {
     #[test]
     fn counts_what_indexing_would_and_skips_the_rest() {
         let dir = tree("rules");
-        put(&dir.join("notes.md"), 1600); // 2 chunks
-        put(&dir.join("a/main.rs"), 601); // 2 chunks
+        put(&dir.join("notes.md"), 2 * TEXT_BYTES_PER_CHUNK as usize); // 2 chunks
+        put(&dir.join("a/main.rs"), CODE_BYTES_PER_CHUNK as usize + 1); // 2 chunks
         put(&dir.join("a/empty.txt"), 0); // none
         put(&dir.join("target/gen.rs"), 5000); // build output
         put(&dir.join(".git/x.md"), 5000); // hidden
@@ -359,7 +362,7 @@ mod tests {
             est.kinds[0],
             Tally {
                 files: 2,
-                bytes: 1600,
+                bytes: 2 * TEXT_BYTES_PER_CHUNK,
                 chunks: 2
             }
         );
@@ -367,7 +370,7 @@ mod tests {
             est.kinds[3],
             Tally {
                 files: 1,
-                bytes: 601,
+                bytes: CODE_BYTES_PER_CHUNK + 1,
                 chunks: 2
             }
         );
@@ -381,7 +384,7 @@ mod tests {
     fn images_and_documents_count_while_on() {
         let dir = tree("kinds");
         put(&dir.join("photo.jpg"), 5000);
-        put(&dir.join("report.pdf"), 32_000); // 8,000 bytes of text: 10 chunks
+        put(&dir.join("report.pdf"), 32_000); // 8,000 bytes of text
         put(&dir.join("huge.pdf"), 30 << 20); // text capped at MAX_FILE_BYTES
         let est = estimate(
             &dir,
@@ -396,7 +399,8 @@ mod tests {
         assert_eq!(est.kinds[1].files, 2);
         assert_eq!(
             est.kinds[1].chunks,
-            10 + index::MAX_FILE_BYTES.div_ceil(TEXT_BYTES_PER_CHUNK)
+            8_000u64.div_ceil(TEXT_BYTES_PER_CHUNK)
+                + index::MAX_FILE_BYTES.div_ceil(TEXT_BYTES_PER_CHUNK)
         );
         let text = est.kinds[1].chunks as f64 / CHUNKS_PER_SEC;
         assert!((est.secs() - (text + SECS_PER_IMAGE)).abs() < 1e-9);

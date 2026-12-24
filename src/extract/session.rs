@@ -219,7 +219,7 @@ const MIN_PARAGRAPHS_CHARS: usize = crate::index::CHUNK_CHARS / 4;
 /// A transcript's chunks, each starting at a paragraph, so a hit's `[MM:SS]`
 /// is the paragraph it matched in rather than the first of a minute's speech
 /// packed together. Short paragraphs are joined up to MIN_PARAGRAPHS_CHARS; a
-/// paragraph over CHUNK_CHARS is cut as any long line is. A chunk is numbered
+/// paragraph too long for a chunk is cut as any long line is. A chunk is numbered
 /// by its first stamped line, so the header before `[00:00]` doesn't leave
 /// the first chunk without a stamp. Text with no stamps is chunked as text.
 fn transcript_chunks(text: &str) -> Vec<(usize, String)> {
@@ -248,7 +248,7 @@ impl Run {
     /// that each keep their own line, none before the run's stamp (pinned by
     /// `tests::a_paragraph_too_long_for_a_chunk_is_cut_under_its_stamp`).
     fn chunks(self) -> Vec<(usize, String)> {
-        if self.text.len() <= crate::index::CHUNK_CHARS {
+        if crate::index::tokens::fits(&self.text) {
             return vec![(self.stamped, self.text)];
         }
         crate::index::chunk(&self.text)
@@ -259,7 +259,8 @@ impl Run {
 }
 
 fn paragraph_runs(text: &str) -> Vec<Run> {
-    use crate::index::CHUNK_CHARS;
+    use crate::index::tokens::Size;
+    let newline = Size::of("\n");
     let mut runs: Vec<Run> = Vec::new();
     let mut cur = String::new();
     let mut first = 1;
@@ -268,7 +269,8 @@ fn paragraph_runs(text: &str) -> Vec<Run> {
         let n = i + 1;
         if stamp(line).is_some() {
             if let Some(s) = stamped.filter(|_| {
-                cur.trim().len() >= MIN_PARAGRAPHS_CHARS || cur.len() + line.len() + 1 > CHUNK_CHARS
+                cur.trim().len() >= MIN_PARAGRAPHS_CHARS
+                    || !(Size::of(&cur) + Size::of(line) + newline).fits()
             }) {
                 runs.push(Run {
                     first,

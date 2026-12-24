@@ -366,6 +366,10 @@ fn prepare_index(status: &Status, conn: &rusqlite::Connection) -> Result<()> {
     if reread > 0 {
         eprintln!("{reread} files are read differently now and will be indexed again");
     }
+    let rechunked = index::rechunk(conn)?;
+    if rechunked > 0 {
+        eprintln!("{rechunked} files hold text the model never read and will be indexed again");
+    }
     Ok(())
 }
 

@@ -16,6 +16,7 @@ mod purge;
 mod query;
 mod schema;
 pub mod seal;
+pub(crate) mod tokens;
 mod vectors;
 mod words;
 
@@ -27,7 +28,7 @@ pub use vectors::Vectors;
 pub use words::Words;
 
 use crate::config::{Excludes, Formats};
-use crate::extract::{Extract, MAX_PARTS, PARTS_AT_ONCE, Parser};
+use crate::extract::{Extract, MAX_PARTS, PARTS_AT_ONCE, Parser, cut};
 use crate::ml::embed::{DIM, Embed, Embedder, document_text};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -37,6 +38,7 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use tokens::Size;
 use walkdir::WalkDir;
 
 pub(crate) const CHUNK_CHARS: usize = 900;
@@ -305,27 +307,32 @@ pub(crate) fn skipped_dir(name: &str) -> bool {
         || SKIP_DIR_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-/// Line-aligned chunks of up to CHUNK_CHARS; a longer line is split between
-/// words, else on char boundaries.
+/// Line-aligned chunks as big as `tokens::fits` allows: up to CHUNK_CHARS, and
+/// no more tokens than the model reads, so no text is left out of the
+/// embedding. A longer line is split between words, else on char boundaries.
 pub fn chunk(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut size = Size::default();
     let mut start = 1;
+    let newline = Size::of("\n");
     for (i, line) in text.lines().enumerate() {
-        if !cur.is_empty() && cur.len() + line.len() + 1 > CHUNK_CHARS {
+        if !cur.is_empty() && !(size + Size::of(line) + newline).fits() {
             out.push((start, std::mem::take(&mut cur)));
+            size = Size::default();
         }
         if cur.is_empty() {
             start = i + 1;
         }
         let mut rest = line;
-        while rest.len() > CHUNK_CHARS {
+        while !tokens::fits(rest) {
             let cut = long_line_cut(rest);
             out.push((i + 1, rest[..cut].to_string()));
             rest = &rest[cut..];
         }
         cur.push_str(rest);
         cur.push('\n');
+        size = size + Size::of(rest) + newline;
     }
     if !cur.trim().is_empty() {
         out.push((start, cur));
@@ -334,19 +341,19 @@ pub fn chunk(text: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Where to end a chunk of a line over CHUNK_CHARS: after a space in the back
+/// Where to end a chunk of a line that doesn't fit one: after a space in the back
 /// half if there is one (a PDF page's text layer is often a few very long
 /// lines), else at the last char boundary that fits (pinned by
 /// `tests::long_lines_split_between_words`,
 /// `tests::long_lines_split_on_char_boundaries`).
 fn long_line_cut(line: &str) -> usize {
-    let mut cut = CHUNK_CHARS;
-    while !line.is_char_boundary(cut) {
-        cut -= 1;
+    let mut start = cut(line, CHUNK_CHARS);
+    while !tokens::fits(start) {
+        start = cut(start, start.len() * 9 / 10);
     }
-    match line[..cut].rfind(' ').filter(|&i| i >= CHUNK_CHARS / 2) {
+    match start.rfind(' ').filter(|&i| i >= start.len() / 2) {
         Some(space) => space + 1,
-        None => cut,
+        None => start.len(),
     }
 }
 
@@ -966,7 +973,7 @@ fn scan_pages(path: &Path, content: &Content) -> usize {
     pages.min(crate::ml::ocr::MAX_SCAN_PAGES)
 }
 
-/// `pages` of a PDF (from 1) OCR'd, a chunk each, those past
+/// `pages` of a PDF (from 1) OCR'd into chunks numbered by page, those past
 /// `ocr::MAX_SCAN_PAGES` left out. `ocr::SCAN_WALL` bounds poppler's rendering
 /// only. The first page that won't render ends the run, and says so: a file
 /// that stalls one likely stalls all.
@@ -1006,10 +1013,8 @@ fn read_pages<E: Embed>(
         if let Some(r) = rendered {
             render_deadline += started.elapsed() - r;
         }
-        let text = lines.join("\n");
-        if !text.trim().is_empty() {
-            out.push((page, text));
-        }
+        let text = chunk(&lines.join("\n"));
+        out.extend(text.into_iter().map(|(_, c)| (page, c)));
     }
     Ok((out, false))
 }
@@ -1628,7 +1633,7 @@ mod tests {
         let chunks = read(&mut emb);
         let pages: Vec<usize> = chunks.iter().map(|(n, _)| *n).collect();
         assert_eq!(pages, [1, 2, 4, 5]);
-        assert_eq!(chunks[1].1, "appendix table of figures");
+        assert_eq!(chunks[1].1.trim_end(), "appendix table of figures");
         assert_eq!(emb.ocr_reads, 2);
         assert_eq!(read(&mut emb), chunks);
         assert_eq!(emb.ocr_reads, 2, "read from the cache");
@@ -1690,6 +1695,18 @@ mod tests {
         for (_, c) in &chunks {
             assert!(c.len() <= CHUNK_CHARS + 1);
             assert!(c.trim_end().split(' ').all(|w| w == "word"), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn text_dense_in_tokens_makes_shorter_chunks_that_lose_nothing() {
+        let rows: Vec<String> = (0..200).map(|i| format!("| {i} | 4.5 | x-{i} |")).collect();
+        let one_line = "1,2;".repeat(1000);
+        for text in [rows.join("\n") + "\n", one_line] {
+            let chunks = chunk(&text);
+            assert!(chunks.iter().all(|(_, c)| tokens::fits(c.trim_end())));
+            let all: String = chunks.into_iter().map(|(_, c)| c).collect();
+            assert_eq!(all.trim_end(), text.trim_end());
         }
     }
 

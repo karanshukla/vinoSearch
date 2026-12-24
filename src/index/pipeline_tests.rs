@@ -1599,3 +1599,36 @@ fn run_with(conn: &mut Connection, emb: &mut FakeEmbed, root: &Path, types: &Fil
     )
     .unwrap()
 }
+
+#[test]
+fn a_file_marked_by_rechunk_is_searchable_until_its_new_chunks_replace_the_old() {
+    let t = Tree::new("rechunk");
+    let long = t.write("long.md", &"1,2;".repeat(400));
+    t.write("copy.md", &"1,2;".repeat(400));
+    let mut conn = t.db();
+    let mut emb = FakeEmbed::default();
+    run(&mut conn, &mut emb, &t.root());
+    let chunks = |c: &Connection| -> i64 {
+        c.query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))
+            .unwrap()
+    };
+    let whole = chunks(&conn);
+    conn.execute("DELETE FROM chunks WHERE id > 1", []).unwrap();
+    conn.execute("UPDATE chunks SET text = ?1", ["1,2;".repeat(200)])
+        .unwrap();
+
+    assert_eq!(rechunk(&conn).unwrap(), 2);
+    assert_eq!(chunks(&conn), 1);
+    let behind = stale(
+        &conn,
+        &t.root(),
+        &Excludes::default(),
+        &FileTypes::default(),
+    )
+    .unwrap();
+    assert!(behind.contains(&long));
+
+    let st = run(&mut conn, &mut emb, &t.root());
+    assert_eq!((st.files_embedded, st.duplicates), (1, 1));
+    assert_eq!(chunks(&conn), whole);
+}
