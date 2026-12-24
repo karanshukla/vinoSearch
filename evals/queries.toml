@@ -11,6 +11,7 @@
 #   paraphrase      says the same thing in other words
 #   section         the right part of a longer file
 #   identifier      a name from code, a SKU, a config variable
+#   dense           text after a table or data the model takes many tokens to read
 #   cross-language  an English query for a French or Hindi file
 #   document        text inside a PDF, Office file, RTF, .doc or CSV
 #   image           a picture by what's in it; needs --images, so not in CI
@@ -266,6 +267,18 @@ kind = "cross-language"
 query = "lentils tempered with cumin and garlic in ghee"
 expect = ["hi/dal-recipe.md"]
 kind = "cross-language"
+
+# --- dense: past the first 256 tokens of a chunk of 900 characters
+
+[[query]]
+query = "which medicine makes me sleepy"
+expect = ["notes/morning-log.md"]
+kind = "dense"
+
+[[query]]
+query = "code: find solar panels in the shade"
+expect = ["projects/solar/strings.py"]
+kind = "dense"
 
 # --- document: text inside documents, and where it is
 

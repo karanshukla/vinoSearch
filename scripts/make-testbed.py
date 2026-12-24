@@ -95,6 +95,46 @@ Day 8: Nara and the deer park, back to Osaka for the flight home.
 Remember: carry cash, many small restaurants don't take cards. Get an IC card
 (Suica) for the metro on the first day.
 """,
+    # Dense in tokens: what the queries look for is past the first 256.
+    "notes/morning-log.md": """\
+# Morning log
+
+| Date | Time | Weight | Pressure |
+|---|---|---|---|
+| 2026-01-04 | 7:15 | 71.8 | 128/83 |
+| 2026-01-11 | 7:20 | 71.5 | 126/82 |
+| 2026-01-18 | 7:05 | 71.9 | 131/85 |
+| 2026-01-25 | 8:10 | 71.2 | 127/81 |
+| 2026-02-01 | 7:30 | 70.9 | 125/80 |
+| 2026-02-08 | 7:25 | 70.6 | 124/79 |
+| 2026-02-15 | 7:10 | 70.8 | 126/81 |
+| 2026-02-22 | 7:45 | 70.3 | 122/78 |
+| 2026-03-01 | 7:20 | 70.1 | 121/78 |
+| 2026-03-08 | 7:15 | 69.8 | 120/77 |
+
+The pharmacist said to take the allergy pills at night, they make me drowsy.
+""",
+    "projects/solar/strings.py": '''\
+# Panel readings, one row a string: volts, amps, watts, cell temperature.
+READINGS = [
+    (38.4, 9.12, 350, 41.2),
+    (38.1, 9.8, 346, 42.7),
+    (37.9, 8.97, 340, 43.1),
+    (38.6, 9.2, 348, 40.8),
+    (38.2, 9.15, 349, 41.9),
+    (37.7, 8.88, 335, 44.3),
+    (38.5, 9.11, 351, 41.0),
+    (38.0, 9.1, 342, 42.4),
+    (37.8, 8.93, 338, 43.6),
+    (38.3, 9.7, 347, 41.5),
+]
+
+
+def shaded(readings, floor=0.9):
+    """The strings a chimney or tree throws a shadow over."""
+    best = max(r[2] for r in readings)
+    return [i for i, r in enumerate(readings) if r[2] < best * floor]
+''',
     "notes/tax-2025.md": """\
 # Taxes for 2025
 
