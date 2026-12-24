@@ -18,10 +18,11 @@ pub const CHUNKS_PER_SEC: f64 = 28.6;
 /// Seconds per image on the NPU: 1.3 for both vision stages (README,
 /// `vision.rs`), and OCR's 0.1 for a photo to 0.4 for a screenshot.
 pub const SECS_PER_IMAGE: f64 = 1.5;
-/// Index bytes per chunk: the same run's 470 MB for 113,341 chunks. That is
-/// the 768-float vector (3 KB), the chunk's text and SQLite's overhead. An
+/// Index bytes per chunk: the same run's 470 MB for 113,341 chunks (4,150),
+/// plus its row in `chunk_vectors`, added since. That is the 768-float vector
+/// (3 KB), its int8 copy, the chunk's text and SQLite's overhead. An
 /// image's chunk keeps no text but is priced the same.
-pub const INDEX_BYTES_PER_CHUNK: u64 = 4_150;
+pub const INDEX_BYTES_PER_CHUNK: u64 = 4_970;
 /// File bytes per text chunk, per file, rounded up. `index::chunk` packs
 /// whole lines up to CHUNK_CHARS (900), so chunks run short of it: 25.5 MB
 /// of Rust, Python, Markdown and shell in 2,743 files made 30,733 chunks,
@@ -516,7 +517,7 @@ mod tests {
             ],
             ..Estimate::default()
         };
-        assert_eq!(est.summary(), "~4,200 files, ~35 min, ~249 MB");
+        assert_eq!(est.summary(), "~4,200 files, ~35 min, ~298 MB");
         assert_eq!(Estimate::default().summary(), "nothing to index");
         assert_eq!(rates_note("NPU"), None);
         assert!(rates_note("CPU").unwrap().contains("5x"));
@@ -540,6 +541,6 @@ mod tests {
             ..Estimate::default()
         };
         assert_eq!(duration(est.secs()), "~66 min");
-        assert_eq!(size(est.index_bytes()), "~470 MB");
+        assert_eq!(size(est.index_bytes()), "~563 MB");
     }
 }

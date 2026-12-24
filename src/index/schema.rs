@@ -88,6 +88,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     add_column(&conn, "partial", "media INTEGER NOT NULL DEFAULT 0")?;
     add_column(&conn, "partial", "tries INTEGER NOT NULL DEFAULT 0")?;
     add_column(&conn, "partial", "scan INTEGER NOT NULL DEFAULT 0")?;
+    vectors_table(&conn)?;
     crate::index::ocr_cache::create(&conn)?;
     crate::index::opened::create(&conn)?;
     crate::index::ocr_cache::prune(&conn)?;
@@ -96,6 +97,29 @@ pub fn open(path: &Path) -> Result<Connection> {
     kind_index(&conn)?;
     code_apart(&conn)?;
     Ok(conn)
+}
+
+/// Each chunk's embedding as `Vectors` holds it: int8, its scale and the
+/// chunk's kind. Reading `chunks` for them reads four times the vector and
+/// all the text. `insert_chunks` writes a row with its chunk; an index from
+/// before this gets them from `Vectors::store_some`. The triggers keep a row no
+/// longer than its chunk and embedding, for an older build's writes too.
+fn vectors_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chunk_vectors (
+             id INTEGER PRIMARY KEY,
+             kind INTEGER NOT NULL,
+             scale REAL NOT NULL,
+             q BLOB NOT NULL
+         );
+         CREATE TRIGGER IF NOT EXISTS chunk_vectors_delete AFTER DELETE ON chunks
+         BEGIN DELETE FROM chunk_vectors WHERE id = OLD.id; END;
+         CREATE TRIGGER IF NOT EXISTS chunk_vectors_kind AFTER UPDATE OF kind ON chunks
+         BEGIN UPDATE chunk_vectors SET kind = NEW.kind WHERE id = NEW.id; END;
+         CREATE TRIGGER IF NOT EXISTS chunk_vectors_embedding AFTER UPDATE OF embedding ON chunks
+         BEGIN DELETE FROM chunk_vectors WHERE id = NEW.id; END;",
+    )?;
+    Ok(())
 }
 
 /// `path`'s folder 0700 and `path` 0600, created if missing.
@@ -290,7 +314,7 @@ fn drop_with_copies(tx: &Connection, id: i64) -> Result<()> {
 /// (2026-10-25).
 const UPGRADE_WAIT: Duration = Duration::from_secs(300);
 /// rusqlite's own busy timeout.
-const BUSY_WAIT: Duration = Duration::from_secs(5);
+pub(super) const BUSY_WAIT: Duration = Duration::from_secs(5);
 
 /// Chunks by file and kind, so counting each kind for the settings window
 /// reads the index alone (pinned by

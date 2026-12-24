@@ -19,7 +19,7 @@ use crate::index::seal::{self, Sealer};
 use crate::index::{self, FileTypes, Hit, Kind, Outcome, Vectors};
 use crate::ml::embed::Embed;
 use crate::service::sched;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use futures_channel::oneshot;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -977,9 +977,17 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         )
     }
 
+    /// The vectors load beside the model, since a query is waiting for both.
+    /// The model stays on this thread: OpenVINO's handles can't move.
     fn load(&mut self) -> Result<()> {
-        let emb = (self.load_model)(&self.device)?;
-        let vectors = Vectors::load(&self.conn)?;
+        let conn = &mut self.conn;
+        let (emb, vectors) = std::thread::scope(|s| {
+            let vectors = s.spawn(move || Vectors::load(conn));
+            let emb = (self.load_model)(&self.device);
+            (emb, vectors.join())
+        });
+        let emb = emb?;
+        let vectors = vectors.map_err(|_| anyhow!("loading the vectors panicked"))??;
         eprintln!("serving {} chunks", vectors.len());
         self.loaded = Some(Loaded { emb, vectors });
         self.status.loaded.store(true, Ordering::Relaxed);
@@ -995,6 +1003,18 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
     }
 
     fn wait_for_job(&mut self) -> Waited {
+        if let Some(l) = self.loaded.as_mut().filter(|l| l.vectors.has_unstored()) {
+            return match self.jobs.try_recv() {
+                Ok(job) => Waited::Job(job),
+                Err(mpsc::TryRecvError::Disconnected) => Waited::Closed,
+                Err(mpsc::TryRecvError::Empty) => {
+                    if let Err(e) = l.vectors.store_some(&self.conn) {
+                        eprintln!("vectors not stored for the next load: {e:#}");
+                    }
+                    Waited::TimedOut
+                }
+            };
+        }
         let unload_at = self
             .idle
             .filter(|_| self.loaded.is_some())
@@ -1790,5 +1810,50 @@ mod tests {
         h.write("kept.md", "apples and a longer line\n");
         h.status.work.changed([kept]);
         assert_eq!(loads_running(&h), 1, "a changed file still loads it");
+    }
+
+    #[test]
+    fn an_older_index_gets_its_vectors_stored_once_a_query_is_answered() {
+        let h = Harness::new("store-vectors");
+        h.write("a.md", "apples\n");
+        h.status.work.root(h.root());
+        h.run(|_| {});
+        let conn = index::open(&h.db()).unwrap();
+        conn.execute("DELETE FROM chunk_vectors", []).unwrap();
+        let rows = || -> i64 {
+            conn.query_row("SELECT count(*) FROM chunk_vectors", [], |r| r.get(0))
+                .unwrap()
+        };
+        let (tx, rx) = mpsc::channel();
+        let file = Config::default();
+        let opts = Options {
+            openvino_dir: None,
+            device: "CPU".into(),
+            default_device: "CPU".into(),
+            idle: None,
+            excludes: file.excludes().unwrap(),
+            types: FileTypes::new(&file.formats).unwrap(),
+            config: h.dir.join("config.toml"),
+            file,
+            pinned: Pinned::default(),
+            status: h.status.clone(),
+            db: h.db(),
+        };
+        let worker = std::thread::spawn(move || run_with(rx, opts, |_| Ok(FakeEmbed::default())));
+        let (reply, answer) = futures_channel::oneshot::channel();
+        tx.send(Job::Match {
+            query: "apples".into(),
+            k: 5,
+            reply,
+        })
+        .unwrap();
+        assert_eq!(zbus::block_on(answer).unwrap().len(), 1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rows() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rows(), 1);
+        drop(tx);
+        worker.join().unwrap().unwrap();
     }
 }

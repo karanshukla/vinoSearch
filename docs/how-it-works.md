@@ -94,6 +94,7 @@ Because `inotify` can drop events or hit watch limits, every root is also reconc
 - A single worker thread owns OpenVINO handles and SQLite, reading config changes live and prioritizing watcher events, explicit `Reindex` requests, periodic scan diffs, and remaining parts of long documents.
 - KRunner and GNOME Shell search on every keystroke. A query still waiting when the same launcher asks for a newer one is dropped, so the last one isn't held up by those before it.
 - After `idle_unload_minutes` (default `5`; `0` disables), the runner unloads models from memory and reloads them on the next query.
+- Vectors are searched as int8 in memory, and loaded beside the model from a table holding them that way. An index from before that table gets it filled in the background after the first query.
 - Exposes `dev.vinosearch.Control1` at `/control` (see [dbus.md](dbus.md)). `vinosearch krunner --install` sets up autostart, D-Bus activation, icons, and the active desktop's search provider; `vinosearch integrate kde|gnome [--off]` toggles individual providers.
 
 ## Encryption at rest
