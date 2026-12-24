@@ -476,6 +476,7 @@ pub struct Pinned {
 struct Loaded<E> {
     emb: E,
     vectors: Vectors,
+    ahead: index::ReadAhead,
 }
 
 struct Rules {
@@ -989,7 +990,11 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
         let emb = emb?;
         let vectors = vectors.map_err(|_| anyhow!("loading the vectors panicked"))??;
         eprintln!("serving {} chunks", vectors.len());
-        self.loaded = Some(Loaded { emb, vectors });
+        self.loaded = Some(Loaded {
+            emb,
+            vectors,
+            ahead: index::ReadAhead::default(),
+        });
         self.status.loaded.store(true, Ordering::Relaxed);
         self.rest_ready = true;
         Ok(())
@@ -1056,7 +1061,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                     }
                     self.status.waiting_model.store(false, Ordering::Relaxed);
                 }
-                let Loaded { emb, vectors } = self.loaded.as_mut().unwrap();
+                let Loaded { emb, vectors, .. } = self.loaded.as_mut().unwrap();
                 let had_docs = emb.has_documents();
                 if let Err(e) = vectors.refresh(&self.conn) {
                     eprintln!("reloading vectors: {e:#}");
@@ -1139,7 +1144,11 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
     /// Index with the model loaded, at idle priority; stops between chunks for a hold or an
     /// arrival.
     fn index_item(&mut self, item: Item, applied: u64) {
-        let Loaded { emb, vectors } = self.loaded.as_mut().unwrap();
+        let Loaded {
+            emb,
+            vectors,
+            ahead,
+        } = self.loaded.as_mut().unwrap();
         // Compiled before dropping to idle priority: OpenVINO's threads
         // inherit the compiling thread's priority and would stay at idle.
         if let Err(e) = emb.prepare_documents() {
@@ -1190,7 +1199,8 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
                 }
             }
             Item::Rest => {
-                let r = index::index_rest(&mut self.conn, emb, &self.rules.types, &mut between);
+                let r =
+                    index::index_rest(&mut self.conn, emb, &self.rules.types, ahead, &mut between);
                 match r {
                     Ok(Some(rest)) => {
                         match rest {

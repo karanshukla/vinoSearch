@@ -254,7 +254,10 @@ pub fn run(
         &mut |_, _, _| Ok(()),
     )?;
     let mut chunks = st.chunks;
-    while let Some(rest) = index::index_rest(&mut conn, &mut emb, &types, &mut |_, _| Ok(()))? {
+    let mut ahead = index::ReadAhead::default();
+    while let Some(rest) =
+        index::index_rest(&mut conn, &mut emb, &types, &mut ahead, &mut |_, _| Ok(()))?
+    {
         if let index::Rest::Parts { chunks: n, .. } = rest {
             chunks += n;
         }

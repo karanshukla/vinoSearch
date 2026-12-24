@@ -5,6 +5,7 @@
 //! sensitive as the files it covers: encrypted at rest when `encryption` is
 //! on, plaintext readable only by the user otherwise.
 
+mod ahead;
 pub mod code;
 pub mod encryption;
 pub mod estimate;
@@ -18,6 +19,7 @@ pub mod seal;
 mod vectors;
 mod words;
 
+pub use ahead::ReadAhead;
 pub use purge::*;
 pub use query::*;
 pub use schema::open;
@@ -1171,12 +1173,14 @@ pub enum Rest {
 }
 
 /// The next run of parts of the document indexed in part longest ago, or
-/// None. Parser limits and `between` apply as in `index_file`. Media waits
+/// None. Parser limits and `between` apply as in `index_file`; `ahead` keeps
+/// a document's text from one call to the next. Media waits
 /// while its models aren't fetched: every slice would be decoded only to fail.
 pub fn index_rest<E: Embed>(
     conn: &mut Connection,
     emb: &mut E,
     types: &FileTypes,
+    ahead: &mut ReadAhead,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Option<Rest>> {
     let Some(next) = next_rest(conn, emb.can_embed_media())? else {
@@ -1220,7 +1224,10 @@ pub fn index_rest<E: Embed>(
         _ => return index_again(conn, emb, key, types, between).map(Some),
     };
     let run = match kind {
-        Kind::Document | Kind::Session => document_parts(path, &bytes, from, parser(kind)),
+        Kind::Document | Kind::Session => {
+            let hash = hash.as_deref().unwrap_or_default();
+            ahead.run(path, (&bytes, hash), from, parser(kind))
+        }
         _ => match std::str::from_utf8(&bytes) {
             Ok(text) => Ok(text_parts(path, text, from, PARTS_AT_ONCE)),
             Err(_) => return index_again(conn, emb, key, types, between).map(Some),
@@ -1261,6 +1268,9 @@ pub fn index_rest<E: Embed>(
     }
     let vectors = embed_chunks(conn, emb, &title_of(path), &chunks, between)?;
     store_rest(conn, id, kind, done, total, &chunks, &vectors)?;
+    if done >= total {
+        ahead.clear();
+    }
     Ok(Some(Rest::Parts {
         path: key,
         done,
