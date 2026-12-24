@@ -33,6 +33,9 @@ use std::time::{Duration, Instant};
 const DOCS_HOLD: Duration = Duration::from_secs(60);
 
 pub enum Job {
+    /// Skipped if the reply is canceled by the time it's taken: a launcher
+    /// sends one per keystroke, and has typed past it (pinned by
+    /// `tests::queries_typed_past_load_no_model_and_are_not_searched`).
     Match {
         query: String,
         k: usize,
@@ -626,6 +629,8 @@ pub(crate) fn matches<E: Embed>(
     Ok(hits)
 }
 
+/// Checks for a canceled reply again: loading the model takes seconds, and
+/// its query can be typed past meanwhile.
 fn answer<E: Embed>(
     conn: &rusqlite::Connection,
     emb: &mut E,
@@ -634,6 +639,9 @@ fn answer<E: Embed>(
     k: usize,
     reply: oneshot::Sender<Vec<Hit>>,
 ) {
+    if reply.is_canceled() {
+        return;
+    }
     let _ = reply.send(matches(conn, emb, vectors, query, k).unwrap_or_else(|e| {
         eprintln!("match {query:?}: {e:#}");
         Vec::new()
@@ -1018,6 +1026,7 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
 
     fn take_job(&mut self, job: Job) {
         match job {
+            Job::Match { reply, .. } if reply.is_canceled() => {}
             Job::Match { query, k, reply } => {
                 if self.loaded.is_none() {
                     if let Err(e) = self.load() {
@@ -1610,6 +1619,54 @@ mod tests {
         run_with(rx, h.options(), only_the_query_needs_the_model).unwrap();
         assert!(answer.try_recv().unwrap().is_some());
         assert!(!h.status.work.pending());
+    }
+
+    /// The worker over three queries, typed past before it sees them or
+    /// `while_loading`; (times the model loaded, queries it embedded).
+    fn typed_past(name: &str, while_loading: bool) -> (usize, usize) {
+        let h = Harness::new(name);
+        let (tx, rx) = mpsc::channel();
+        let mut waiting = Vec::new();
+        for query in ["app", "appl", "apple"] {
+            let (reply, answer) = oneshot::channel();
+            waiting.push(answer);
+            tx.send(Job::Match {
+                query: query.into(),
+                k: 1,
+                reply,
+            })
+            .unwrap();
+        }
+        drop(tx);
+        if !while_loading {
+            waiting.clear();
+        }
+        let loads = Arc::new(AtomicUsize::new(0));
+        let searched = Arc::new(AtomicUsize::new(0));
+        let (l, s) = (loads.clone(), searched.clone());
+        run_with(rx, h.options(), move |_| {
+            l.fetch_add(1, Ordering::Relaxed);
+            waiting.clear();
+            Ok(FakeEmbed {
+                queries: s.clone(),
+                ..FakeEmbed::default()
+            })
+        })
+        .unwrap();
+        (
+            loads.load(Ordering::Relaxed),
+            searched.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn queries_typed_past_load_no_model_and_are_not_searched() {
+        assert_eq!(typed_past("typed-past", false), (0, 0));
+    }
+
+    #[test]
+    fn queries_typed_past_while_the_model_loads_are_not_searched() {
+        assert_eq!(typed_past("typed-past-loading", true), (1, 0));
     }
 
     #[test]
