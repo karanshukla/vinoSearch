@@ -1632,3 +1632,74 @@ fn a_file_marked_by_rechunk_is_searchable_until_its_new_chunks_replace_the_old()
     assert_eq!((st.files_embedded, st.duplicates), (1, 1));
     assert_eq!(chunks(&conn), whole);
 }
+
+fn stored(conn: &Connection) -> Vec<(String, Vec<u8>)> {
+    conn.prepare("SELECT text, embedding FROM chunks ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+#[test]
+fn an_edit_embeds_only_the_chunks_it_changed() {
+    let t = Tree::new("edit");
+    let lines: Vec<String> = (0..60)
+        .map(|i| format!("line {i} says something about topic {}", i * 7))
+        .collect();
+    let path = t.write("long.md", &lines.join("\n"));
+    let mut conn = t.db();
+    let mut emb = FakeEmbed::default();
+    run(&mut conn, &mut emb, &t.root());
+    let all = emb.documents;
+    assert!(all > 2);
+
+    let edited = lines.join("\n") + "\na last line added since";
+    fs::write(&path, &edited).unwrap();
+    let st = run(&mut conn, &mut emb, &t.root());
+    assert_eq!((st.files_embedded, emb.documents), (1, all + 1));
+
+    let fresh = Tree::new("edit-fresh");
+    fresh.write("long.md", &edited);
+    let mut other = fresh.db();
+    run(&mut other, &mut FakeEmbed::default(), &fresh.root());
+    assert_eq!(stored(&conn), stored(&other));
+}
+
+#[test]
+fn an_edited_document_embeds_only_the_chunks_it_changed() {
+    use crate::extract::session::tests::{SUMMARY_TEXT, bundle};
+    let t = Tree::new("edit-session");
+    let path = t.root().join("2026-10-27-140512.vwsession");
+    fs::write(&path, bundle(None, SESSION_V1)).unwrap();
+    let mut conn = t.db();
+    let mut emb = FakeEmbed::default();
+    let types = sessions_on();
+    one(&mut conn, &mut emb, &path, &types);
+    let transcript = emb.documents;
+
+    fs::write(&path, bundle(Some(SUMMARY_TEXT), SESSION_V1)).unwrap();
+    one(&mut conn, &mut emb, &path, &types);
+    assert_eq!(emb.documents, transcript + 1);
+    assert_eq!(session_parts(&conn, &path), (1, 1));
+}
+
+#[test]
+fn a_pictures_vector_is_not_taken_for_its_text() {
+    let t = Tree::new("edit-picture");
+    let conn = t.db();
+    super::tests::file_with(&conn, "/a.png", &[(Kind::Image, 0), (Kind::Document, 1)]);
+    conn.execute(
+        "UPDATE chunks SET embedding = zeroblob(?1)",
+        [DIM as i64 * 4],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE chunks SET text = 'words' WHERE kind = ?1",
+        [Kind::Document as i64],
+    )
+    .unwrap();
+    let old = OldVectors::of(&conn, "/a.png").unwrap();
+    assert_eq!(old.0.keys().collect::<Vec<_>>(), ["words"]);
+}

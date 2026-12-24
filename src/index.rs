@@ -499,11 +499,15 @@ pub fn index_file<E: Embed>(
     if kind == Kind::Media {
         return media::start(conn, (key, seen.mtime, seen.size, &content.hash), probed);
     }
+    // Before anything is written: a document's old row goes before it is parsed.
+    let old = OldVectors::of(conn, key)?;
     let built = match kind {
         Kind::Media => unreachable!("started above"),
-        Kind::Text | Kind::Code => text_chunks(conn, emb, &seen, &content, between)?,
-        Kind::Document | Kind::Session => document_chunks(conn, emb, &seen, &content, between)?,
-        Kind::Image => image_chunks(conn, emb, &seen, &content, between)?,
+        Kind::Text | Kind::Code => text_chunks(conn, emb, &seen, &content, &old, between)?,
+        Kind::Document | Kind::Session => {
+            document_chunks(conn, emb, &seen, &content, &old, between)?
+        }
+        Kind::Image => image_chunks(conn, emb, &seen, &content, &old, between)?,
     };
     let chunked = match built {
         ControlFlow::Break(outcome) => return Ok(outcome),
@@ -780,6 +784,7 @@ fn text_chunks<E: Embed>(
     emb: &mut E,
     seen: &Seen,
     content: &Content,
+    old: &OldVectors,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Built> {
     let text = std::str::from_utf8(&content.bytes).expect("read as a string");
@@ -794,7 +799,7 @@ fn text_chunks<E: Embed>(
         }));
     }
     let first = text_parts(seen.path, text, 0, PARTS_AT_ONCE);
-    let vectors = embed_chunks(conn, emb, &title_of(seen.path), &first.chunks, between)?;
+    let vectors = embed_chunks(conn, emb, &title_of(seen.path), &first.chunks, old, between)?;
     Ok(ControlFlow::Continue(Chunked::all_of(
         seen.kind, first, vectors,
     )))
@@ -811,6 +816,7 @@ fn document_chunks<E: Embed>(
     emb: &mut E,
     seen: &Seen,
     content: &Content,
+    old: &OldVectors,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Built> {
     // Recorded before parsing, so a file that crashes the parser isn't
@@ -846,7 +852,7 @@ fn document_chunks<E: Embed>(
         &mut first,
         between,
     )?;
-    let vectors = embed_chunks(conn, emb, &title_of(seen.path), &first.chunks, between)?;
+    let vectors = embed_chunks(conn, emb, &title_of(seen.path), &first.chunks, old, between)?;
     Ok(ControlFlow::Continue(Chunked::all_of(
         seen.kind, first, vectors,
     )))
@@ -861,6 +867,7 @@ fn image_chunks<E: Embed>(
     emb: &mut E,
     seen: &Seen,
     content: &Content,
+    old: &OldVectors,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Built> {
     // From the bytes hashed, so the file can't change in between.
@@ -895,6 +902,7 @@ fn image_chunks<E: Embed>(
         emb,
         &title_of(seen.path),
         &text,
+        old,
         between,
     )?);
     let mut kinds = vec![Kind::Image];
@@ -930,16 +938,60 @@ fn insert_chunks(
     Ok(())
 }
 
+/// A file's text as it was last embedded, so an edit embeds only the chunks it
+/// changed (pinned by `index::pipeline_tests::an_edit_embeds_only_the_chunks_it_changed`,
+/// `index::pipeline_tests::an_edited_document_embeds_only_the_chunks_it_changed`).
+/// The rest of a long document, which `index_rest` reads later, is embedded
+/// afresh. Every vector in the index is this build's model's
+/// (`purge_other_models`), and a path keeps its title.
+#[derive(Default)]
+struct OldVectors(HashMap<String, Vec<f32>>);
+
+impl OldVectors {
+    /// Bounds what is held for a long document to about 2 MB; a first run is
+    /// about 90 chunks.
+    const MAX_CHUNKS: usize = 500;
+
+    /// Pictures and sound are left out: their vectors aren't of their text.
+    fn of(conn: &Connection, key: &str) -> Result<Self> {
+        let mut rows = conn.prepare_cached(
+            "SELECT c.text, c.embedding FROM chunks c JOIN files f ON f.id = c.file_id
+             WHERE f.path = ?1 AND c.kind NOT IN (?2, ?3) ORDER BY c.id LIMIT ?4",
+        )?;
+        let rows = rows.query_map(
+            params![
+                key,
+                Kind::Image as i64,
+                Kind::Media as i64,
+                Self::MAX_CHUNKS as i64
+            ],
+            |r| Ok((r.get(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )?;
+        let mut old = HashMap::new();
+        for row in rows {
+            let (text, embedding) = row?;
+            if let Some(v) = from_blob(&embedding) {
+                old.insert(text, v);
+            }
+        }
+        Ok(Self(old))
+    }
+}
+
 fn embed_chunks<E: Embed>(
     conn: &Connection,
     emb: &mut E,
     title: &str,
     chunks: &[(usize, String)],
+    old: &OldVectors,
     between: &mut dyn FnMut(&Connection, &mut E) -> Result<()>,
 ) -> Result<Vec<Vec<f32>>> {
     let mut vectors = Vec::with_capacity(chunks.len());
     for (_, c) in chunks {
-        vectors.extend(emb.documents(&[document_text(title, c)])?);
+        match old.0.get(c) {
+            Some(v) => vectors.push(v.clone()),
+            None => vectors.extend(emb.documents(&[document_text(title, c)])?),
+        }
         between(conn, emb)?;
     }
     Ok(vectors)
@@ -1272,7 +1324,14 @@ pub fn index_rest<E: Embed>(
         );
         done = total;
     }
-    let vectors = embed_chunks(conn, emb, &title_of(path), &chunks, between)?;
+    let vectors = embed_chunks(
+        conn,
+        emb,
+        &title_of(path),
+        &chunks,
+        &OldVectors::default(),
+        between,
+    )?;
     store_rest(conn, id, kind, done, total, &chunks, &vectors)?;
     if done >= total {
         ahead.clear();
@@ -1318,7 +1377,14 @@ fn scan_page<E: Embed>(
     if text_budget(&mut chunks, have as u64) {
         done = total;
     }
-    let vectors = embed_chunks(conn, emb, &title_of(path), &chunks, between)?;
+    let vectors = embed_chunks(
+        conn,
+        emb,
+        &title_of(path),
+        &chunks,
+        &OldVectors::default(),
+        between,
+    )?;
     store_rest(conn, id, Kind::Document, done, total, &chunks, &vectors)?;
     Ok(Rest::Parts {
         path: key,
