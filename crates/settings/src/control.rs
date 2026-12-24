@@ -295,7 +295,7 @@ impl Link {
                     Some(Request::LargestFolders(limit)) => {
                         let answer = invoke(&mut conn, "LargestFolders", &(limit,))
                             .map_err(|e| explain(&mut conn, e));
-                        let mut shared = out.lock().unwrap();
+                        let mut shared = out.lock().unwrap_or_else(|e| e.into_inner());
                         match answer {
                             Ok(folders) => shared.largest = Some(folders),
                             Err(e) => shared.refused = Some(e),
@@ -304,13 +304,13 @@ impl Link {
                     }
                     Some(request) => {
                         if let Err(e) = call(&mut conn, &request) {
-                            out.lock().unwrap().refused = Some(e);
+                            out.lock().unwrap_or_else(|e| e.into_inner()).refused = Some(e);
                         }
                     }
                     None => {}
                 }
                 let answer = status_of(&mut conn);
-                let mut shared = out.lock().unwrap();
+                let mut shared = out.lock().unwrap_or_else(|e| e.into_inner());
                 if shared.status.as_ref() != Some(&answer) {
                     shared.status = Some(answer);
                     ctx.request_repaint();

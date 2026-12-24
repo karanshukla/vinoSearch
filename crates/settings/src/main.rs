@@ -12,7 +12,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 vinosearch-settings: vinoSearch settings and search window
 
-Usage: vinosearch-settings [--page index|folders|file-types|search|security|model|hardware|integration]
+Usage: vinosearch-settings [--page index|folders|file-types|search|security|model|hardware|integration|about]
        vinosearch-settings --search [QUERY]
        vinosearch-settings --version
 ";

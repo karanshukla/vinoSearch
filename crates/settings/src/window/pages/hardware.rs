@@ -13,7 +13,11 @@ impl SettingsWindow {
     }
 
     pub(in crate::window) fn this_machine(&mut self, ui: &mut egui::Ui) {
-        let state = self.doctor.lock().unwrap().clone();
+        let state = self
+            .doctor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if state.report.is_none() && !state.running {
             doctor::run(Arc::clone(&self.doctor), ui.ctx());
         }

@@ -118,11 +118,15 @@ impl Typing {
     /// Sent to once `sender` asks for a query other than this one.
     fn ask(&self, sender: &str, query: &str) -> oneshot::Receiver<()> {
         let (given_up, told) = oneshot::channel();
-        let before = self.0.lock().unwrap().replace(Asked {
-            sender: sender.to_owned(),
-            query: query.to_owned(),
-            given_up,
-        });
+        let before = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(Asked {
+                sender: sender.to_owned(),
+                query: query.to_owned(),
+                given_up,
+            });
         if let Some(b) = before.filter(|b| b.sender == sender && b.query != query) {
             let _ = b.given_up.send(());
         }
@@ -165,7 +169,12 @@ async fn chunks(jobs: &Mutex<mpsc::Sender<Job>>, query: String, k: usize) -> Vec
         k,
         reply: tx,
     };
-    if jobs.lock().unwrap().send(job).is_err() {
+    if jobs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .send(job)
+        .is_err()
+    {
         return Vec::new();
     }
     rx.await.unwrap_or_default()
@@ -420,7 +429,8 @@ fn open_or_play(db: &Db, config: &Path, id: &str, at: Option<At>) {
 type Places = Mutex<HashMap<String, Option<At>>>;
 
 fn remember(places: &Places, hits: &[Hit]) {
-    *places.lock().unwrap() = hits.iter().map(|h| (h.path.clone(), at(h))).collect();
+    *places.lock().unwrap_or_else(|e| e.into_inner()) =
+        hits.iter().map(|h| (h.path.clone(), at(h))).collect();
 }
 
 fn at(h: &Hit) -> Option<At> {
@@ -491,7 +501,7 @@ impl Runner {
     #[zbus(name = "Match")]
     async fn find(&self, query: String, #[zbus(header)] header: Header<'_>) -> Vec<Match> {
         let floors = Floors::load(&self.config);
-        query.clone_into(&mut self.query.lock().unwrap());
+        query.clone_into(&mut self.query.lock().unwrap_or_else(|e| e.into_inner()));
         let given_up = self.typing.ask(&sender(&header), &query);
         let Some(mut hits) = search(&self.jobs, floors, query, given_up).await else {
             return Vec::new();
@@ -510,7 +520,7 @@ impl Runner {
     #[zbus(name = "Run")]
     fn run(&self, match_id: String, action_id: String) {
         if action_id == SHOW_ALL {
-            let query = self.query.lock().unwrap().clone();
+            let query = self.query.lock().unwrap_or_else(|e| e.into_inner()).clone();
             launch_settings(&["--search", &query]);
             return;
         }
@@ -518,7 +528,7 @@ impl Runner {
         let place = self
             .places
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(&match_id)
             .copied()
             .flatten();
@@ -570,7 +580,8 @@ impl Gnome {
         };
         opened_first(&self.db, &self.config, &mut hits);
         let ids = hits.iter().map(|h| h.path.clone()).collect();
-        *self.last.lock().unwrap() = hits.into_iter().map(|h| (h.path.clone(), h)).collect();
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
+            hits.into_iter().map(|h| (h.path.clone(), h)).collect();
         ids
     }
 }
@@ -595,7 +606,7 @@ impl Gnome {
 
     #[zbus(name = "GetResultMetas")]
     fn metas(&self, ids: Vec<String>) -> Vec<HashMap<String, OwnedVariant>> {
-        let last = self.last.lock().unwrap();
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         ids.into_iter()
             .map(|id| {
                 let (name, description, kind) = match last.get(&id) {
@@ -626,7 +637,12 @@ impl Gnome {
     #[zbus(name = "ActivateResult")]
     fn activate(&self, id: String, _terms: Vec<String>, _timestamp: u32) {
         record_open(&self.db, &self.config, &id);
-        let at = self.last.lock().unwrap().get(&id).and_then(at);
+        let at = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .and_then(at);
         open_or_play(&self.db, &self.config, &id, at);
     }
 
@@ -739,7 +755,7 @@ impl Control {
             return Ok(Counted::default());
         };
         let now = stamp(&index::default_db().map_err(failed)?);
-        let mut kept = self.counted.lock().unwrap();
+        let mut kept = self.counted.lock().unwrap_or_else(|e| e.into_inner());
         match &*kept {
             Some((at, counted)) if *at == now => Ok(counted.clone()),
             _ => {
@@ -759,7 +775,7 @@ impl Control {
     fn send(&self, job: Job) -> zbus::fdo::Result<()> {
         self.jobs
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .send(job)
             .map_err(|_| failed("the worker has stopped"))
     }
@@ -834,7 +850,13 @@ impl Control {
         );
         out.insert(
             key::DEVICE.into(),
-            owned(Variant::from(self.status.device.lock().unwrap().clone())),
+            owned(Variant::from(
+                self.status
+                    .device
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            )),
         );
         out.insert(key::FILES.into(), owned(Variant::from(files)));
         out.insert(key::CHUNKS.into(), owned(Variant::from(chunks)));
@@ -876,7 +898,12 @@ impl Control {
         );
         out.insert(
             key::FETCH_ERROR.into(),
-            owned(Variant::from(st.fetch_error.lock().unwrap().clone())),
+            owned(Variant::from(
+                st.fetch_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            )),
         );
         let model_dir = model::default_dir().map_err(failed)?;
         let vision_dir = model::vision_dir().map_err(failed)?;
@@ -939,7 +966,7 @@ impl Control {
         let walks: Vec<(String, u64, u64, String)> = st
             .walks
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|w| {
                 let (found, error) = match &w.found {
@@ -952,7 +979,12 @@ impl Control {
         out.insert(key::WALKS.into(), owned(Variant::from(walks)));
         out.insert(
             key::MODEL_CHANGED.into(),
-            owned(Variant::from(st.model_changed.lock().unwrap().clone())),
+            owned(Variant::from(
+                st.model_changed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            )),
         );
         let no_decoder = counted.undecodable;
         out.insert(key::NO_DECODER.into(), owned(Variant::from(no_decoder)));
@@ -961,7 +993,11 @@ impl Control {
             key::CACHE_BYTES.into(),
             owned(Variant::from(disk_bytes(&cache))),
         );
-        let enc = st.encryption.lock().unwrap().clone();
+        let enc = st
+            .encryption
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         out.insert(key::ENCRYPTED.into(), owned(Variant::from(enc.encrypted)));
         out.insert(key::SEAL.into(), owned(Variant::from(enc.seal)));
         out.insert(
@@ -1138,8 +1174,8 @@ impl Control {
             return Err(failed("a download is already running"));
         }
         let status = self.status.clone();
-        let jobs = self.jobs.lock().unwrap().clone();
-        *status.fetch_error.lock().unwrap() = String::new();
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        *status.fetch_error.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
         status.fetch_done.store(0, Ordering::Relaxed);
         let wants = self.model_wants();
         status
@@ -1155,7 +1191,8 @@ impl Control {
                 }
                 Err(e) => {
                     eprintln!("fetching the model: {e:#}");
-                    *status.fetch_error.lock().unwrap() = format!("{e:#}");
+                    *status.fetch_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                        format!("{e:#}");
                 }
             }
             status.fetching.store(false, Ordering::SeqCst);
@@ -1176,7 +1213,7 @@ impl Control {
 
     /// Exit, releasing the bus name; `krunner` doesn't restart it. For installs and uninstalls.
     fn quit(&self) {
-        if let Some(quit) = self.quit.lock().unwrap().take() {
+        if let Some(quit) = self.quit.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = quit.send(());
         }
     }
@@ -1194,7 +1231,13 @@ impl Control {
 
     /// Encrypt again under a new key; fails while not encrypted.
     fn rekey(&self) -> zbus::fdo::Result<()> {
-        if !self.status.encryption.lock().unwrap().encrypted {
+        if !self
+            .status
+            .encryption
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .encrypted
+        {
             return Err(failed("the index isn't encrypted"));
         }
         self.request(Request::Rekey)

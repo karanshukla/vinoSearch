@@ -153,7 +153,7 @@ pub struct SearchWindow {
     error: Option<String>,
     filters: Filters,
     selected: Option<String>,
-    notice: Option<String>,
+    notice: Option<(widgets::Tone, String)>,
     link: Link,
     thumbs: Thumbs,
     focus_query: bool,
@@ -237,9 +237,13 @@ impl SearchWindow {
     }
 
     fn take_answers(&mut self) {
-        let (results, refused) = {
-            let mut shared = self.link.shared.lock().unwrap();
-            (shared.results.take(), shared.refused.take())
+        let (results, refused, done) = {
+            let mut shared = self.link.shared.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                shared.results.take(),
+                shared.refused.take(),
+                shared.done.take(),
+            )
         };
         if let Some((n, answer)) = results
             && n == self.asked
@@ -261,9 +265,9 @@ impl SearchWindow {
             }
         }
         if let Some(refused) = refused {
-            self.notice = Some(refused);
-        } else if let Some(done) = self.link.shared.lock().unwrap().done.take() {
-            self.notice = Some(done);
+            self.notice = Some((widgets::Tone::Error, refused));
+        } else if let Some(done) = done {
+            self.notice = Some((widgets::Tone::Info, done));
         }
     }
 
@@ -339,13 +343,20 @@ impl SearchWindow {
     /// selected file while it, or nothing, has focus: not from the field
     /// (pinned by `window::search::ui_tests::the_keyboard_reaches_the_results_and_opens_one`).
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (find, copy) = ctx.input_mut(|i| {
+        let (find, close, copy) = ctx.input_mut(|i| {
+            let ctrl = i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt;
             (
                 i.consume_key(Modifiers::COMMAND, Key::F)
                     || i.consume_key(Modifiers::COMMAND, Key::L),
+                i.consume_key(Modifiers::NONE, Key::Escape)
+                    || (ctrl && (i.key_pressed(Key::W) || i.key_pressed(Key::Q))),
                 i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
             )
         });
+        if close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if find {
             self.focus_query = true;
         }
@@ -524,10 +535,10 @@ impl SearchWindow {
     }
 
     fn notice_line(&mut self, ui: &mut egui::Ui) {
-        let Some(notice) = self.notice.clone() else {
+        let Some((tone, notice)) = self.notice.clone() else {
             return;
         };
-        if widgets::toast(ui.ctx(), widgets::Tone::Info, &notice) {
+        if widgets::toast(ui.ctx(), tone, &notice) {
             self.notice = None;
         }
     }
@@ -535,7 +546,13 @@ impl SearchWindow {
     fn filter_bar(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette(ui.ctx());
         let count = |kind| self.results.iter().filter(|f| f.kind == kind).count();
-        let roots = self.link.shared.lock().unwrap().roots.clone();
+        let roots = self
+            .link
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .roots
+            .clone();
         let mut extensions: BTreeMap<String, usize> = BTreeMap::new();
         for f in &self.results {
             *extensions.entry(f.extension()).or_default() += 1;
@@ -605,9 +622,22 @@ impl SearchWindow {
     fn results(&mut self, ui: &mut egui::Ui, shown: &[Found]) {
         let p = theme::palette(ui.ctx());
         ui.add_space(8.0);
-        let status = if let Some(e) = &self.error {
-            Some(RichText::new(format!("Search failed: {e}")).color(p.error))
-        } else if self.searching && self.results.is_empty() {
+        if let Some(e) = self.error.clone() {
+            let label = ui.add(
+                egui::Label::new(RichText::new(format!("Search failed: {e}")).color(p.error))
+                    .wrap(),
+            );
+            a11y::live(&label);
+            ui.add_space(6.0);
+            if ui
+                .add(Button::secondary("Retry").icon(Icon::Refresh).small())
+                .clicked()
+            {
+                self.search();
+            }
+            return;
+        }
+        let status = if self.searching && self.results.is_empty() {
             Some(RichText::new("Searching…").color(p.muted))
         } else if self.searched.is_empty() {
             let hint = if self.query.trim().is_empty() {

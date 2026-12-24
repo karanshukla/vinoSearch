@@ -18,25 +18,22 @@ impl SettingsWindow {
         ui: &mut egui::Ui,
         status: Option<&Result<Status, String>>,
     ) {
-        match status {
-            None => {
-                widgets::chip(ui, ChipKind::Neutral, "Connecting…");
-            }
-            Some(Err(_)) => {
-                widgets::chip(ui, ChipKind::Err, "Service stopped");
-            }
+        let chip = match status {
+            None => widgets::chip(ui, ChipKind::Neutral, "Connecting…"),
+            Some(Err(_)) => widgets::chip(ui, ChipKind::Err, "Service stopped"),
             Some(Ok(s)) => {
                 if s.paused {
-                    widgets::chip(ui, ChipKind::Neutral, "Paused");
+                    widgets::chip(ui, ChipKind::Neutral, "Paused")
                 } else if power_hold(&s.power_hold).is_some() {
-                    widgets::chip(ui, ChipKind::Warn, "On hold");
+                    widgets::chip(ui, ChipKind::Warn, "On hold")
                 } else if s.indexing {
-                    widgets::chip(ui, ChipKind::Ok, "Indexing");
+                    widgets::chip(ui, ChipKind::Ok, "Indexing")
                 } else {
-                    widgets::chip(ui, ChipKind::Ok, "Up to date");
+                    widgets::chip(ui, ChipKind::Ok, "Up to date")
                 }
             }
-        }
+        };
+        a11y::live(&chip);
     }
 
     pub(in crate::window) fn index(

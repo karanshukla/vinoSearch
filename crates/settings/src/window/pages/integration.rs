@@ -6,7 +6,11 @@ use crate::window::{
 
 impl SettingsWindow {
     pub(in crate::window) fn integration(&mut self, ui: &mut egui::Ui) {
-        let state = self.integration.lock().unwrap().clone();
+        let state = self
+            .integration
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let (kde, gnome) = integration::desktops();
         let fixed = integration::places_fixed();
         let mut flip: Option<(integration::Switch, bool)> = None;
