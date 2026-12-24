@@ -92,6 +92,7 @@ Because `inotify` can drop events or hit watch limits, every root is also reconc
 - Logs go to the systemd journal when launched by systemd (`journalctl --user -u '*dev.vinosearch*'`), to `~/.local/state/vinosearch/service.log` otherwise, or to stdout in a terminal.
 - On startup, the runner compares roots by mtime and size without loading ML models, and automatically drops and re-indexes vectors if a newer model revision ships.
 - A single worker thread owns OpenVINO handles and SQLite, reading config changes live and prioritizing watcher events, explicit `Reindex` requests, periodic scan diffs, and remaining parts of long documents.
+- KRunner and GNOME Shell search on every keystroke. A query still waiting when the same launcher asks for a newer one is dropped, so the last one isn't held up by those before it.
 - After `idle_unload_minutes` (default `5`; `0` disables), the runner unloads models from memory and reloads them on the next query.
 - Exposes `dev.vinosearch.Control1` at `/control` (see [dbus.md](dbus.md)). `vinosearch krunner --install` sets up autostart, D-Bus activation, icons, and the active desktop's search provider; `vinosearch integrate kde|gnome [--off]` toggles individual providers.
 

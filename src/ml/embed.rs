@@ -874,6 +874,8 @@ pub(crate) struct FakeEmbed {
     pub reads: Option<String>,
     /// Images OCR'd.
     pub ocr_reads: usize,
+    /// Queries embedded, for a test whose worker owns this.
+    pub queries: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[cfg(test)]
@@ -938,6 +940,8 @@ impl Embed for FakeEmbed {
     }
 
     fn query_for(&mut self, text: &str, _kinds: &[crate::index::Kind]) -> Result<Vec<f32>> {
+        self.queries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(Self::vector(text))
     }
 

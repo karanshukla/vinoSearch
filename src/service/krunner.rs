@@ -26,6 +26,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use vinosearch_shared::sandbox;
 use zbus::interface;
+use zbus::message::Header;
 use zbus::{OwnedVariant, Variant};
 
 use vinosearch_shared::dbus::{
@@ -54,6 +55,7 @@ struct Runner {
     config: PathBuf,
     places: Places,
     query: Mutex<String>,
+    typing: Typing,
 }
 
 #[derive(Clone, Copy)]
@@ -99,10 +101,57 @@ impl Floors {
     }
 }
 
+/// The last query asked through one interface. A launcher searches as its
+/// user types and ignores the answers to what they've typed past, so asking
+/// for another query gives up on its one before. Another sender's stays: two
+/// launchers can search at once.
+#[derive(Default)]
+struct Typing(Mutex<Option<Asked>>);
+
+struct Asked {
+    sender: String,
+    query: String,
+    given_up: oneshot::Sender<()>,
+}
+
+impl Typing {
+    /// Sent to once `sender` asks for a query other than this one.
+    fn ask(&self, sender: &str, query: &str) -> oneshot::Receiver<()> {
+        let (given_up, told) = oneshot::channel();
+        let before = self.0.lock().unwrap().replace(Asked {
+            sender: sender.to_owned(),
+            query: query.to_owned(),
+            given_up,
+        });
+        if let Some(b) = before.filter(|b| b.sender == sender && b.query != query) {
+            let _ = b.given_up.send(());
+        }
+        told
+    }
+}
+
+fn sender(header: &Header<'_>) -> String {
+    header.sender().map(ToString::to_string).unwrap_or_default()
+}
+
 /// The best chunk of each of the best files for `query`, text first, then
-/// documents, then images; code alone for `code:`. Empty if the worker has stopped.
-async fn search(jobs: &Mutex<mpsc::Sender<Job>>, floors: Floors, query: String) -> Vec<Hit> {
-    per_file(chunks(jobs, query, RESULTS * 8).await, floors)
+/// documents, then images; code alone for `code:`. Empty if the worker has
+/// stopped, None once `given_up`: the job's reply is dropped with it, and the
+/// worker skips it.
+async fn search(
+    jobs: &Mutex<mpsc::Sender<Job>>,
+    floors: Floors,
+    query: String,
+    given_up: oneshot::Receiver<()>,
+) -> Option<Vec<Hit>> {
+    let found = async { Some(per_file(chunks(jobs, query, RESULTS * 8).await, floors)) };
+    let typed_past = async {
+        if given_up.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        None
+    };
+    futures_lite::future::or(found, typed_past).await
 }
 
 async fn chunks(jobs: &Mutex<mpsc::Sender<Job>>, query: String, k: usize) -> Vec<Hit> {
@@ -440,10 +489,13 @@ impl Runner {
     }
 
     #[zbus(name = "Match")]
-    async fn find(&self, query: String) -> Vec<Match> {
+    async fn find(&self, query: String, #[zbus(header)] header: Header<'_>) -> Vec<Match> {
         let floors = Floors::load(&self.config);
         query.clone_into(&mut self.query.lock().unwrap());
-        let mut hits = search(&self.jobs, floors, query).await;
+        let given_up = self.typing.ask(&sender(&header), &query);
+        let Some(mut hits) = search(&self.jobs, floors, query, given_up).await else {
+            return Vec::new();
+        };
         opened_first(&self.db, &self.config, &mut hits);
         remember(&self.places, &hits);
         hits.into_iter()
@@ -498,6 +550,7 @@ struct Gnome {
     db: Db,
     config: PathBuf,
     last: Mutex<HashMap<String, Hit>>,
+    typing: Typing,
 }
 
 /// GNOME Shell searches on every keystroke; KRunner's plugin waits for three
@@ -505,12 +558,16 @@ struct Gnome {
 const MIN_QUERY_CHARS: usize = 3;
 
 impl Gnome {
-    async fn results(&self, terms: Vec<String>) -> Vec<String> {
+    async fn results(&self, terms: Vec<String>, sender: String) -> Vec<String> {
         let query = terms.join(" ");
+        let given_up = self.typing.ask(&sender, &query);
         if index::scope(&query).0.trim().chars().count() < MIN_QUERY_CHARS {
             return Vec::new();
         }
-        let mut hits = search(&self.jobs, Floors::load(&self.config), query).await;
+        let floors = Floors::load(&self.config);
+        let Some(mut hits) = search(&self.jobs, floors, query, given_up).await else {
+            return Vec::new();
+        };
         opened_first(&self.db, &self.config, &mut hits);
         let ids = hits.iter().map(|h| h.path.clone()).collect();
         *self.last.lock().unwrap() = hits.into_iter().map(|h| (h.path.clone(), h)).collect();
@@ -521,14 +578,19 @@ impl Gnome {
 #[interface(name = "org.gnome.Shell.SearchProvider2")]
 impl Gnome {
     #[zbus(name = "GetInitialResultSet")]
-    async fn initial(&self, terms: Vec<String>) -> Vec<String> {
-        self.results(terms).await
+    async fn initial(&self, terms: Vec<String>, #[zbus(header)] header: Header<'_>) -> Vec<String> {
+        self.results(terms, sender(&header)).await
     }
 
     /// A semantic match does not narrow as the query grows: search afresh, don't filter `previous`.
     #[zbus(name = "GetSubsearchResultSet")]
-    async fn subsearch(&self, _previous: Vec<String>, terms: Vec<String>) -> Vec<String> {
-        self.results(terms).await
+    async fn subsearch(
+        &self,
+        _previous: Vec<String>,
+        terms: Vec<String>,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Vec<String> {
+        self.results(terms, sender(&header)).await
     }
 
     #[zbus(name = "GetResultMetas")]
@@ -1299,6 +1361,7 @@ pub fn serve(opts: Options) -> Result<()> {
                     config: config.clone(),
                     places: Mutex::default(),
                     query: Mutex::default(),
+                    typing: Typing::default(),
                 },
             )
             .serve_at(
@@ -1308,6 +1371,7 @@ pub fn serve(opts: Options) -> Result<()> {
                     db,
                     config,
                     last: Mutex::default(),
+                    typing: Typing::default(),
                 },
             )
             .serve_at(CONTROL, control)
@@ -1395,6 +1459,60 @@ fn runner_owned() -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_query_gives_up_on_the_same_senders_last_one() {
+        let typing = Typing::default();
+        let mut first = typing.ask(":1.7", "inv");
+        let mut second = typing.ask(":1.7", "invoice");
+        assert_eq!(first.try_recv(), Ok(Some(())));
+        assert_eq!(second.try_recv(), Ok(None));
+    }
+
+    #[test]
+    fn the_same_query_again_and_another_senders_give_up_on_nothing() {
+        let typing = Typing::default();
+        let mut first = typing.ask(":1.7", "invoice");
+        let mut again = typing.ask(":1.7", "invoice");
+        let _other = typing.ask(":1.8", "recipe");
+        assert_ne!(first.try_recv(), Ok(Some(())));
+        assert_ne!(again.try_recv(), Ok(Some(())));
+    }
+
+    #[test]
+    fn a_query_given_up_on_returns_at_once_and_cancels_its_job() {
+        let (tx, rx) = mpsc::channel();
+        let jobs = Mutex::new(tx);
+        let typing = Typing::default();
+        let floors = Floors::of_formats(&crate::config::Formats::default());
+        let given_up = typing.ask(":1.7", "inv");
+        let _newer = typing.ask(":1.7", "invoice");
+        let hits = zbus::block_on(search(&jobs, floors, "inv".into(), given_up));
+        assert!(hits.is_none());
+        let Ok(Job::Match { reply, .. }) = rx.try_recv() else {
+            panic!("the job was never sent");
+        };
+        assert!(reply.is_canceled());
+    }
+
+    #[test]
+    fn a_query_nothing_replaced_gets_its_answer() {
+        let (tx, rx) = mpsc::channel();
+        let jobs = Mutex::new(tx);
+        let typing = Typing::default();
+        let floors = Floors::of_formats(&crate::config::Formats::default());
+        let given_up = typing.ask(":1.7", "invoice");
+        let _other = typing.ask(":1.8", "recipe");
+        let worker = std::thread::spawn(move || {
+            let Ok(Job::Match { reply, .. }) = rx.recv() else {
+                panic!("the job was never sent");
+            };
+            let _ = reply.send(vec![hit(Kind::Text, 0.99, "/a.md")]);
+        });
+        let hits = zbus::block_on(search(&jobs, floors, "invoice".into(), given_up));
+        assert_eq!(hits.unwrap().len(), 1);
+        worker.join().unwrap();
+    }
 
     #[test]
     fn opened_files_come_first_within_their_kind() {
