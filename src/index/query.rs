@@ -105,18 +105,19 @@ pub fn counts(conn: &Connection) -> Result<(i64, i64)> {
     ))
 }
 
+pub(super) const COUNT_KINDS: &str =
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM chunks i WHERE i.file_id = c.file_id AND i.kind = ?1)
+            THEN ?1 ELSE c.kind END AS k,
+            count(DISTINCT c.file_id), count(*)
+     FROM chunks c GROUP BY k";
+
 /// (files, chunks) of each kind in the index, in `Kind::ALL`'s order (#73).
 /// A file counts under the kind of its chunks, an image's text (#106) under
 /// images, so one recorded without any (a photo with no decoder) counts
 /// under none.
 pub fn counts_by_kind(conn: &Connection) -> Result<[(i64, i64); 6]> {
     let mut out = [(0, 0); 6];
-    let mut stmt = conn.prepare(
-        "SELECT CASE WHEN EXISTS (SELECT 1 FROM chunks i WHERE i.file_id = c.file_id AND i.kind = ?1)
-                THEN ?1 ELSE c.kind END AS k,
-                count(DISTINCT c.file_id), count(*)
-         FROM chunks c GROUP BY k",
-    )?;
+    let mut stmt = conn.prepare(COUNT_KINDS)?;
     let rows = stmt.query_map([Kind::Image as i64], |r| {
         Ok((
             Kind::from_db(r.get(0)?),

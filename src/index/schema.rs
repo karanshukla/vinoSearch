@@ -39,7 +39,6 @@ pub fn open(path: &Path) -> Result<Connection> {
              text TEXT NOT NULL,
              embedding BLOB NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file_id);
          CREATE TABLE IF NOT EXISTS roots (path TEXT PRIMARY KEY);
          -- Every chunk id inserted or deleted, in commit order, so a loaded
          -- Vectors can catch up without rereading the table. AUTOINCREMENT
@@ -94,6 +93,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     crate::index::ocr_cache::prune(&conn)?;
     hand_over(&conn)?;
     words_table(&conn)?;
+    kind_index(&conn)?;
     code_apart(&conn)?;
     Ok(conn)
 }
@@ -285,11 +285,39 @@ fn drop_with_copies(tx: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// How long a connection opening an index from before the word index waits
-/// for another filling it: 16 s for 113k chunks in the VM (2026-10-25).
-const WORDS_FILL_WAIT: Duration = Duration::from_secs(300);
+/// How long a connection opening an older index waits for another bringing
+/// it up to date: the word index took 16 s for 113k chunks in the VM
+/// (2026-10-25).
+const UPGRADE_WAIT: Duration = Duration::from_secs(300);
 /// rusqlite's own busy timeout.
 const BUSY_WAIT: Duration = Duration::from_secs(5);
+
+/// Chunks by file and kind, so counting each kind for the settings window
+/// reads the index alone (pinned by
+/// `index::tests::counting_kinds_reads_the_index_and_not_the_chunks`): `kind`
+/// comes after the embedding in a row, so reading it there reads the row.
+/// Takes the place of an older build's index on `file_id` only, which
+/// that build puts back when it next opens the index.
+fn kind_index(conn: &Connection) -> Result<()> {
+    let replaced: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'chunks_file_kind')
+            AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'chunks_file')",
+        [],
+        |r| r.get(0),
+    )?;
+    if replaced {
+        return Ok(());
+    }
+    conn.busy_timeout(UPGRADE_WAIT)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS chunks_file_kind ON chunks(file_id, kind);
+         DROP INDEX IF EXISTS chunks_file;",
+    )?;
+    tx.commit()?;
+    conn.busy_timeout(BUSY_WAIT)?;
+    Ok(())
+}
 
 /// A chunk's file name, from `files f`: what follows the last `/`.
 const FILE_NAME: &str = "substr(f.path, length(rtrim(f.path, replace(f.path, '/', ''))) + 1)";
@@ -314,7 +342,7 @@ fn words_table(conn: &Connection) -> Result<()> {
     if has(conn)? {
         return Ok(());
     }
-    conn.busy_timeout(WORDS_FILL_WAIT)?;
+    conn.busy_timeout(UPGRADE_WAIT)?;
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let had = has(&tx)?;
     tx.execute_batch(&format!(
