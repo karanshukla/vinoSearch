@@ -1121,6 +1121,12 @@ impl Control {
         Ok(())
     }
 
+    /// Load the model for a search about to be typed. For the search window: a launcher opens for
+    /// much else, and its first letters are worth only a few hundred ms of the load.
+    fn prepare(&self) -> zbus::fdo::Result<()> {
+        self.send(Job::Warm)
+    }
+
     fn unload(&self) -> zbus::fdo::Result<()> {
         self.request(Request::Unload)
     }

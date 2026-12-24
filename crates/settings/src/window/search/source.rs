@@ -89,6 +89,8 @@ impl Found {
 }
 
 pub trait Source: Send + 'static {
+    /// The window is open: a search is likely.
+    fn prepare(&mut self);
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String>;
     /// The indexed folders, for the folder filter.
     fn roots(&mut self) -> Result<Vec<String>, String>;
@@ -141,6 +143,7 @@ impl Link {
                     ctx.request_repaint();
                 }
             };
+            source.prepare();
             if let Ok(roots) = source.roots() {
                 out.lock().unwrap().roots = roots;
                 repaint();
@@ -267,6 +270,11 @@ impl Runner {
 }
 
 impl Source for Runner {
+    /// A runner from before `Prepare` loads the model at the first search.
+    fn prepare(&mut self) {
+        let _: zbus::Result<()> = self.invoke("Prepare", &());
+    }
+
     fn search(&mut self, query: &str) -> Result<Vec<Found>, String> {
         let rows: zbus::Result<Vec<Row>> = self.invoke("Search", &(query, results::MAX));
         let rows = rows.map_err(|e| self.explain(e))?;

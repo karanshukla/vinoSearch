@@ -57,6 +57,7 @@ Because GNOME Shell ignores `~/.local/share` for search providers, `vinosearch i
 | `CheckNow` | `() → ()` | Reconciles every root by mtime and size after active indexing finishes. |
 | `PauseIndexing` | `() → ()` | Pauses indexing after the current chunk until `ResumeIndexing` (does not persist across restarts). Searches still work. |
 | `ResumeIndexing` | `() → ()` | Resumes paused indexing, skipping unchanged files. |
+| `Prepare` | `() → ()` | Loads the search model ahead of a search. If no search follows, it unloads after a minute, or `idle_unload_minutes` if shorter. |
 | `Unload` | `() → ()` | Unloads loaded models from memory immediately. |
 | `FetchModel` | `() → ()` | Downloads missing or corrupt SHA-256-verified models in the background. Fails if already downloading. |
 | `DeleteModel` | `() → ()` | Unloads and deletes all downloaded models. Fails if a download is running. |
