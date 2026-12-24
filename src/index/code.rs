@@ -7,7 +7,7 @@
 //! named for secrets. Left out by content: generated files by header, minified ones, and anything
 //! holding a private key or API token.
 
-use crate::index::CHUNK_CHARS;
+use crate::index::tokens::{self, Size};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::HashMap;
@@ -415,7 +415,7 @@ struct Span {
 
 const MAX_DEPTH: usize = 32;
 
-/// `lines` as units no longer than CHUNK_CHARS where the code allows: whole definitions, or a long
+/// `lines` as units that fit a chunk (`tokens::fits`) where the code allows: whole definitions, or a long
 /// one split at its inner definitions or paragraphs, its first line kept with the first of them.
 /// Inside a definition indented `header`, units sit at the least indentation deeper, so a closing
 /// brace back at `header` stays with the last.
@@ -423,7 +423,6 @@ fn units(lines: &[&str], first: usize, header: Option<usize>, depth: usize, out:
     if depth > MAX_DEPTH {
         return;
     }
-    let size = |r: &[&str]| r.iter().map(|l| l.len() + 1).sum::<usize>();
     let indents = lines
         .iter()
         .filter(|l| !l.trim().is_empty())
@@ -447,7 +446,7 @@ fn units(lines: &[&str], first: usize, header: Option<usize>, depth: usize, out:
             lines: b - a,
             inside: None,
         };
-        if size(unit) <= CHUNK_CHARS || unit.len() < 2 {
+        if size_of(unit).fits() || unit.len() < 2 {
             out.push(whole);
             continue;
         }
@@ -503,7 +502,14 @@ impl Pending {
     }
 }
 
-/// Code as chunks of whole definitions up to CHUNK_CHARS: short neighbours share a chunk, a long
+fn size_of(lines: &[&str]) -> Size {
+    let newline = Size::of("\n");
+    lines
+        .iter()
+        .fold(Size::default(), |s, l| s + Size::of(l) + newline)
+}
+
+/// Code as chunks of whole definitions that fit one (`tokens::fits`): short neighbours share a chunk, a long
 /// one is split at its inner definitions or paragraphs, and only a run with no break is cut by
 /// length, as `index::chunk` does. A chunk from inside a definition starts with that definition's
 /// first line, so the part of a long function says which function it's from.
@@ -525,7 +531,7 @@ pub fn chunk(text: &str) -> Vec<(usize, String)> {
     };
     for s in spans {
         let unit = joined(s.line, s.lines);
-        if unit.len() > CHUNK_CHARS {
+        if !tokens::fits(&unit) {
             cur.flush(&mut out);
             out.extend(
                 crate::index::chunk(&unit)
@@ -534,7 +540,7 @@ pub fn chunk(text: &str) -> Vec<(usize, String)> {
             );
             continue;
         }
-        if !cur.text.is_empty() && cur.text.len() + unit.len() > CHUNK_CHARS {
+        if !cur.text.is_empty() && !(Size::of(&cur.text) + Size::of(&unit)).fits() {
             cur.flush(&mut out);
         }
         if cur.text.is_empty() {
@@ -553,6 +559,7 @@ pub fn chunk(text: &str) -> Vec<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::CHUNK_CHARS;
     use std::fs;
 
     #[test]
@@ -661,7 +668,7 @@ mod tests {
     fn function_of_400_bytes(name: &str) -> String {
         format!(
             "/// Does {name}.\nfn {name}() {{\n{}}}\n",
-            "    let x = compute_something_long(1, 2, 3);\n".repeat(8)
+            "    // keep a running count of whatever came in\n".repeat(8)
         )
     }
 

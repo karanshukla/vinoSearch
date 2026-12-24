@@ -5,6 +5,7 @@
 //! row instead of line. The indexer runs it in a child process with limits,
 //! since the files come from anywhere.
 
+use crate::index::tokens::Size;
 use crate::index::{CHUNK_CHARS, MAX_DOCUMENT_BYTES, MAX_FILE_BYTES, chunk};
 use anyhow::{Context, Result, bail};
 use quick_xml::events::Event;
@@ -443,15 +444,21 @@ fn sheets(bytes: &[u8]) -> Result<Vec<(usize, String)>> {
 fn table(header: &str, rows: impl Iterator<Item = String>, first: usize) -> Vec<(usize, String)> {
     let header = cut(header, CHUNK_CHARS / 2);
     let budget = CHUNK_CHARS - header.len() - 1;
+    let newline = Size::of("\n");
+    let empty = Size::of(header) + newline;
+    let mut size = empty;
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut start = first;
     for (i, row) in rows.enumerate() {
         let row = cut(&row, budget - 1);
-        if !cur.is_empty() && cur.len() + row.len() + 1 > budget {
+        let with_row = size + Size::of(row) + newline;
+        if !cur.is_empty() && !with_row.fits() {
             out.push((start, format!("{header}\n{cur}")));
             cur.clear();
+            size = empty;
         }
+        size = size + Size::of(row) + newline;
         if cur.is_empty() {
             start = first + i;
         }
@@ -464,7 +471,7 @@ fn table(header: &str, rows: impl Iterator<Item = String>, first: usize) -> Vec<
     out
 }
 
-fn cut(s: &str, max: usize) -> &str {
+pub(crate) fn cut(s: &str, max: usize) -> &str {
     let mut end = max.min(s.len());
     while !s.is_char_boundary(end) {
         end -= 1;

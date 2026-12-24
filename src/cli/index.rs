@@ -56,6 +56,7 @@ fn open_as_configured(db: &Path, s: &Settings) -> Result<Connection> {
     }
     index::retry_undecodable(&conn)?;
     index::reread_formats(&conn)?;
+    index::rechunk(&conn)?;
     Ok(conn)
 }
 

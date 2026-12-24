@@ -1,7 +1,8 @@
-use super::{FileTypes, Kind, compact, media, remove, wanted};
+use super::{FileTypes, Kind, compact, media, remove, tokens, wanted};
 use crate::config::Excludes;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Drop everything indexed under an excluded path. Returns files removed.
@@ -244,6 +245,51 @@ pub fn reread_formats(conn: &Connection) -> Result<usize> {
     Ok(n)
 }
 
+/// Marks the files holding a chunk longer than the model reads, from before
+/// chunks were held to `tokens::fits`, to be indexed again; once. Their chunks
+/// stay searchable until then (pinned by
+/// `tests::files_with_a_chunk_over_the_token_limit_are_indexed_again_once`).
+/// Copies are marked too, so whichever is read first holds the new chunks, and
+/// so are documents indexed in part, whose parts are counted in chunks.
+/// Returns the files marked.
+pub fn rechunk(conn: &Connection) -> Result<usize> {
+    const KEY: &str = "chunks.token_limit";
+    let tx = conn.unchecked_transaction()?;
+    let done: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+        [KEY],
+        |r| r.get(0),
+    )?;
+    if done {
+        return Ok(0);
+    }
+    let mut files: BTreeSet<i64> = tx
+        .prepare("SELECT file_id FROM partial WHERE media = 0 AND scan = 0")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut chunks = tx.prepare("SELECT file_id, text FROM chunks")?;
+    let mut rows = chunks.query([])?;
+    while let Some(row) = rows.next()? {
+        let file: i64 = row.get(0)?;
+        if !files.contains(&file) && !tokens::fits(row.get_ref(1)?.as_str()?) {
+            files.insert(file);
+        }
+    }
+    drop(rows);
+    drop(chunks);
+    let mut n = 0;
+    for id in files {
+        n += tx.execute(
+            "UPDATE files SET mtime = -1, sha256 = NULL
+             WHERE id = ?1 OR sha256 = (SELECT sha256 FROM files WHERE id = ?1)",
+            [id],
+        )?;
+    }
+    tx.execute("INSERT INTO meta (key, value) VALUES (?1, '1')", [KEY])?;
+    tx.commit()?;
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +323,49 @@ mod tests {
                 "once per OCR model, not at every start"
             );
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_with_a_chunk_over_the_token_limit_are_indexed_again_once() {
+        let dir = std::env::temp_dir().join(format!("vinosearch-rechunk-{}", std::process::id()));
+        let conn = open(&dir.join("i.sqlite")).unwrap();
+        for (path, sha) in [
+            ("/long", "a"),
+            ("/copy", "a"),
+            ("/short", "b"),
+            ("/part", "c"),
+        ] {
+            file_with(&conn, path, &[(Kind::Text, 1)]);
+            conn.execute("UPDATE files SET sha256 = ?1 WHERE path = ?2", [sha, path])
+                .unwrap();
+        }
+        conn.execute(
+            "UPDATE chunks SET text = ?1 WHERE file_id = (SELECT id FROM files WHERE path = '/long')",
+            ["1,2;".repeat(200)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO partial (file_id, done, total)
+             SELECT id, 1, 2 FROM files WHERE path = '/part'",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(rechunk(&conn).unwrap(), 3);
+        let marked: Vec<String> = conn
+            .prepare("SELECT path FROM files WHERE mtime = -1 AND sha256 IS NULL ORDER BY path")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(marked, ["/copy", "/long", "/part"]);
+        let chunks: i64 = conn
+            .query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chunks, 4, "searchable until read again");
+        assert_eq!(rechunk(&conn).unwrap(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

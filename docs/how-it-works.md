@@ -11,7 +11,7 @@ Technical details covering indexing, file watching, the background runner, encry
 
 ### Text
 
-Markdown, plain text, and HTML files are split into chunks, preserving line numbers for match opening. HTML pages are stripped of tags, scripts, styles, and comments. Configuration formats such as TOML, YAML, and JSON are excluded because they often contain credentials. Hidden directories, build outputs, vendored dependencies, and generated reports (`target`, `node_modules`, `vendor`, `obj`, `coverage`, etc.) are skipped across all formats.
+Markdown, plain text, and HTML files are split into chunks, preserving line numbers for match opening. A chunk holds up to 900 characters, or fewer where the text is dense in tokens (tables, code, URLs), so the model reads all of it. HTML pages are stripped of tags, scripts, styles, and comments. Configuration formats such as TOML, YAML, and JSON are excluded because they often contain credentials. Hidden directories, build outputs, vendored dependencies, and generated reports (`target`, `node_modules`, `vendor`, `obj`, `coverage`, etc.) are skipped across all formats.
 
 ### Images
 
@@ -90,7 +90,7 @@ Because `inotify` can drop events or hit watch limits, every root is also reconc
 
 - A lock in `$XDG_RUNTIME_DIR` ensures one instance runs, and the supervisor restarts `krunner --worker` crashes with backoff (except on clean exits or startup failures).
 - Logs go to the systemd journal when launched by systemd (`journalctl --user -u '*dev.vinosearch*'`), to `~/.local/state/vinosearch/service.log` otherwise, or to stdout in a terminal.
-- On startup, the runner compares roots by mtime and size without loading ML models, and automatically drops and re-indexes vectors if a newer model revision ships.
+- On startup, the runner compares roots by mtime and size without loading ML models, and automatically drops and re-indexes vectors if a newer model revision ships. Files indexed by an older version with text past the model's limit are indexed again once, and stay searchable until then.
 - A single worker thread owns OpenVINO handles and SQLite, reading config changes live and prioritizing watcher events, explicit `Reindex` requests, periodic scan diffs, and remaining parts of long documents.
 - KRunner and GNOME Shell search on every keystroke. A query still waiting when the same launcher asks for a newer one is dropped, so the last one isn't held up by those before it.
 - After `idle_unload_minutes` (default `5`; `0` disables), the runner unloads models from memory and reloads them on the next query.
