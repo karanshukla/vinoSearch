@@ -13,6 +13,16 @@ use std::time::Duration;
 /// which at that many changes is no slower than applying them.
 const CHUNK_LOG_KEEP: i64 = 100_000;
 
+/// Runs `write` so that a power cut can't undo it. `open` leaves other commits to reach the disk
+/// later: a lost one only means indexing a file again (pinned by
+/// `index::tests::only_a_lasting_write_waits_for_the_disk`).
+pub fn lasting<T>(conn: &Connection, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    conn.execute_batch("PRAGMA synchronous = FULL")?;
+    let done = write();
+    conn.execute_batch("PRAGMA synchronous = NORMAL")?;
+    done
+}
+
 /// The index holds copies of file contents, so only the user may read it:
 /// the directory 0700, the database 0600 (SQLite gives its -wal and -shm
 /// files the database's mode). Keyed with its sealed key when it has one; a
@@ -25,6 +35,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     crate::index::encryption::unlock(&conn, key.as_deref())?;
     conn.execute_batch(&format!(
         "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          CREATE TABLE IF NOT EXISTS files (
              id INTEGER PRIMARY KEY,

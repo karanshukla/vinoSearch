@@ -611,8 +611,8 @@ struct Seen<'a> {
 }
 
 impl Seen<'_> {
-    fn record(&self, conn: &mut Connection, hash: &[u8]) -> Result<()> {
-        let tx = conn.transaction()?;
+    fn record(&self, conn: &Connection, hash: &[u8]) -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM files WHERE path = ?1", [self.key])?;
         tx.execute(
             "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, ?2, ?3, ?4)",
@@ -815,8 +815,9 @@ fn document_chunks<E: Embed>(
 ) -> Result<Built> {
     // Recorded before parsing, so a file that crashes the parser isn't
     // parsed again at every restart; dropped once it parses, so a stop while
-    // embedding leaves it to be indexed next time.
-    seen.record(conn, &content.hash)?;
+    // embedding leaves it to be indexed next time. Lasting, for one that
+    // takes the whole machine down.
+    schema::lasting(conn, || seen.record(conn, &content.hash))?;
     let mut first =
         document_parts(seen.path, &content.bytes, 0, parser(seen.kind)).unwrap_or_else(|e| {
             eprintln!("skip {}: {e:#}", seen.path.display());
@@ -1477,11 +1478,13 @@ pub fn resolve_root(root: &Path, ex: &Excludes) -> Result<PathBuf> {
 pub type AfterFile<'a, E = Embedder> = dyn FnMut(&Stats, &Connection, &mut E) -> Result<()> + 'a;
 
 pub fn add_root(conn: &Connection, root: &Path) -> Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO roots (path) VALUES (?1)",
-        [root.to_string_lossy()],
-    )?;
-    Ok(())
+    schema::lasting(conn, || {
+        conn.execute(
+            "INSERT OR IGNORE INTO roots (path) VALUES (?1)",
+            [root.to_string_lossy()],
+        )?;
+        Ok(())
+    })
 }
 
 pub fn index<E: Embed>(
@@ -1558,6 +1561,10 @@ fn remove_unseen_under(conn: &Connection, root: &Path, seen: &HashSet<String>) -
 /// `tests::forgetting_the_outer_root_keeps_the_roots_inside_it`,
 /// `tests::forgetting_a_root_under_a_hidden_directory_drops_all_of_it`).
 pub fn forget(conn: &Connection, root: &Path) -> Result<usize> {
+    schema::lasting(conn, || forget_root(conn, root))
+}
+
+fn forget_root(conn: &Connection, root: &Path) -> Result<usize> {
     conn.execute(
         "DELETE FROM roots WHERE path = ?1",
         [root.to_string_lossy()],
@@ -2041,6 +2048,23 @@ mod tests {
         let conn = open(&old_index(&dir)).unwrap();
         assert_eq!(matching(&conn, "x"), [1]);
         assert_eq!(matching(&conn, "old"), [1]);
+    }
+
+    #[test]
+    fn only_a_lasting_write_waits_for_the_disk() {
+        let dir = Scratch::new("lasting");
+        let conn = dir.db();
+        let level = || -> i64 {
+            conn.query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap()
+        };
+        const NORMAL: i64 = 1;
+        const FULL: i64 = 2;
+        assert_eq!(level(), NORMAL);
+        assert_eq!(schema::lasting(&conn, || Ok(level())).unwrap(), FULL);
+        assert_eq!(level(), NORMAL);
+        assert!(schema::lasting(&conn, || -> Result<()> { bail!("no") }).is_err());
+        assert_eq!(level(), NORMAL, "after a write that fails");
     }
 
     #[test]

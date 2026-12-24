@@ -356,7 +356,7 @@ fn rebuild(
     let encrypted = hold_new_key(db, want, sealer)?;
     let conn = index::open(db)?;
     for r in &roots {
-        conn.execute("INSERT OR IGNORE INTO roots (path) VALUES (?1)", [r])?;
+        index::add_root(&conn, Path::new(r))?;
     }
     if encrypted {
         save_roots(db, &conn)?;
