@@ -11,7 +11,7 @@ Technical details covering indexing, file watching, the background runner, encry
 
 ### Text
 
-Markdown, plain text, and HTML files are split into chunks, preserving line numbers for match opening. A chunk holds up to 900 characters, or fewer where the text is dense in tokens (tables, code, URLs), so the model reads all of it. HTML pages are stripped of tags, scripts, styles, and comments. Configuration formats such as TOML, YAML, and JSON are excluded because they often contain credentials. Hidden directories, build outputs, vendored dependencies, and generated reports (`target`, `node_modules`, `vendor`, `obj`, `coverage`, etc.) are skipped across all formats.
+Markdown, plain text, and HTML files are split into chunks, preserving line numbers for match opening. A chunk holds up to 900 characters, or fewer where the text is dense in tokens (tables, code, URLs), so the model reads all of it. When a file changes, only the chunks that differ are embedded again. HTML pages are stripped of tags, scripts, styles, and comments. Configuration formats such as TOML, YAML, and JSON are excluded because they often contain credentials. Hidden directories, build outputs, vendored dependencies, and generated reports (`target`, `node_modules`, `vendor`, `obj`, `coverage`, etc.) are skipped across all formats.
 
 ### Images
 
