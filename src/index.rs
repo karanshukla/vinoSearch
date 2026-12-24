@@ -1771,6 +1771,49 @@ mod tests {
     }
 
     #[test]
+    fn counting_kinds_reads_the_index_and_not_the_chunks() {
+        let conn = Scratch::new("kind-plan").db();
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", query::COUNT_KINDS))
+            .unwrap()
+            .query_map([Kind::Image as i64], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let reads: Vec<_> = plan
+            .iter()
+            .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+            .collect();
+        assert!(!reads.is_empty(), "{plan:?}");
+        for step in reads {
+            assert!(step.contains("COVERING INDEX chunks_file_kind"), "{step}");
+        }
+    }
+
+    #[test]
+    fn an_older_builds_index_on_files_is_replaced_whenever_it_is_there() {
+        let dir = Scratch::new("kind-upgrade");
+        let indexes = |conn: &Connection| -> Vec<String> {
+            conn.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'chunks_%'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        assert_eq!(indexes(&dir.db()), ["chunks_file_kind"]);
+        let older = "CREATE INDEX chunks_file ON chunks(file_id);";
+        dir.db().execute_batch(older).unwrap();
+        assert_eq!(indexes(&dir.db()), ["chunks_file_kind"], "used by both");
+        dir.db()
+            .execute_batch(&format!("DROP INDEX chunks_file_kind; {older}"))
+            .unwrap();
+        assert_eq!(indexes(&dir.db()), ["chunks_file_kind"], "upgraded");
+    }
+
+    #[test]
     fn recent_files_are_text_and_documents_newest_first() {
         let dir = Scratch::new("recent");
         let conn = dir.db();
