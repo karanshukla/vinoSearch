@@ -1203,3 +1203,21 @@ fn custom_image_types_offer_a_default_reset_button() {
             .is_none()
     );
 }
+
+#[test]
+fn the_system_title_bar_is_off_until_switched_on_and_saved() {
+    let (mut w, _requests) = window(Page::Integration, "title-bar");
+    w.app_title_bar = true;
+    let config = w.config_path.clone();
+    let mut h = harness(w, TALL, Theme::Light);
+    h.get_by_role_and_label(Role::Switch, "System title bar")
+        .click_accesskit();
+    settle(&mut h);
+    assert!(!h.state().app_title_bar);
+    assert!(Config::load(&config).unwrap().system_title_bar());
+    h.get_by_role_and_label(Role::Switch, "System title bar")
+        .click_accesskit();
+    settle(&mut h);
+    assert!(h.state().app_title_bar);
+    assert_eq!(Config::load(&config).unwrap().system_title_bar, None);
+}

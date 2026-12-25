@@ -73,6 +73,13 @@ impl SettingsWindow {
                         None,
                     );
                 });
+                let mut system = self.config.system_title_bar();
+                if self.config_broken.is_none()
+                    && vino_ui::window::title_bar_group(ui, &mut system, &mut self.app_title_bar)
+                {
+                    self.config.system_title_bar = system.then_some(true);
+                    self.save_config();
+                }
             }
             Column::Right => {
                 widgets::group_label(ui, "Service");

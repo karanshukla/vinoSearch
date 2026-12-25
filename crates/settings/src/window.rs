@@ -804,6 +804,17 @@ impl SettingsWindow {
     }
 }
 
+/// Whose title bar a window opens with, as config.toml has it.
+fn saved_title_bar() -> bool {
+    vino_ui::window::app_title_bar_unless(system_title_bar())
+}
+
+fn system_title_bar() -> bool {
+    config::default_path()
+        .and_then(|path| Config::load(&path))
+        .is_ok_and(|config| config.system_title_bar())
+}
+
 pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
     let page = match page {
         None => None,
@@ -817,7 +828,7 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
             }
         },
     };
-    let app_title_bar = vino_ui::window::app_title_bar();
+    let app_title_bar = saved_title_bar();
     let options = vino_ui::eframe::NativeOptions {
         viewport: vino_ui::window::viewport(
             egui::ViewportBuilder::default()

@@ -11,6 +11,7 @@
 //! editor = "code"
 //! player = "mpv --start={seconds} {file}"
 //! rank_opened = true
+//! system_title_bar = true
 //!
 //! [formats.text]
 //! min_score = 0.65
@@ -146,6 +147,10 @@ pub struct Config {
     /// vinoSearch before first. Off forgets what was opened [default: true].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rank_opened: Option<bool>,
+    /// The settings and search windows use the desktop's title bar instead of
+    /// drawing their own [default: false].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_title_bar: Option<bool>,
     pub formats: Formats,
     pub encryption: Encryption,
 }
@@ -271,6 +276,7 @@ impl Default for Config {
             editor: None,
             player: None,
             rank_opened: None,
+            system_title_bar: None,
             formats: Formats::default(),
             encryption: Encryption::default(),
         }
@@ -435,6 +441,10 @@ impl Config {
             Some(on) => doc["rank_opened"] = toml_edit::value(on),
             None => drop(doc.remove("rank_opened")),
         }
+        match self.system_title_bar {
+            Some(on) => doc["system_title_bar"] = toml_edit::value(on),
+            None => drop(doc.remove("system_title_bar")),
+        }
         match self.player.as_deref().map(str::trim) {
             Some(p) if !p.is_empty() => doc["player"] = toml_edit::value(p),
             _ => drop(doc.remove("player")),
@@ -561,6 +571,10 @@ impl Config {
 
     pub fn rank_opened(&self) -> bool {
         self.rank_opened.unwrap_or(true)
+    }
+
+    pub fn system_title_bar(&self) -> bool {
+        self.system_title_bar.unwrap_or(false)
     }
 }
 
@@ -742,6 +756,9 @@ mod tests {
         assert!(!c.index_on_battery());
         let c: Config = toml::from_str("rank_opened = false\n").unwrap();
         assert!(!c.rank_opened());
+        assert!(!c.system_title_bar());
+        let c: Config = toml::from_str("system_title_bar = true\n").unwrap();
+        assert!(c.system_title_bar());
         let c: Config = toml::from_str("index_busy_percent = 25\n").unwrap();
         assert_eq!(index_share(c.index_busy_percent.unwrap()).unwrap(), 0.25);
         assert!(index_share(0).is_err());
