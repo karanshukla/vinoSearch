@@ -316,8 +316,11 @@ impl SearchWindow {
     }
 
     fn catch_up_on_focus(&mut self, ctx: &egui::Context) {
+        let look = super::saved_look();
+        theme::use_system_colours(ctx, look.system_colors);
         theme::follow_desktop(ctx);
         self.kde_header = theme::kde_header();
+        vino_ui::window::follow_title_bar(ctx, &mut self.app_title_bar, look.system_title_bar);
         let scale = theme::text_scale();
         if scale != self.text_scale {
             self.text_scale = scale;
@@ -1099,7 +1102,8 @@ impl vino_ui::eframe::App for SearchWindow {
 }
 
 pub fn run(app_id: &str, query: &str) -> ExitCode {
-    let app_title_bar = vino_ui::window::app_title_bar();
+    let look = super::saved_look();
+    let app_title_bar = vino_ui::window::app_title_bar_unless(look.system_title_bar);
     let options = vino_ui::eframe::NativeOptions {
         viewport: vino_ui::window::viewport(
             egui::ViewportBuilder::default()
@@ -1121,6 +1125,7 @@ pub fn run(app_id: &str, query: &str) -> ExitCode {
         options,
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
+            theme::use_system_colours(&cc.egui_ctx, look.system_colors);
             let mut window = SearchWindow::with(&query, source::Runner::default());
             window.app_title_bar = app_title_bar;
             window.text_scale = theme::text_scale();

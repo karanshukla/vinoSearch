@@ -4474,9 +4474,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vino-user-interface"
-version = "0.8.1"
+version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "402a66a8b88ea4c1864abe0431292eb64c338ef1e7d480ee198a1bc0c500ab2a"
+checksum = "f34e9d296b2c323f156565b7bd5586bb6aeef84ef98e6c75cbca368883371d27"
 dependencies = [
  "eframe",
  "egui",

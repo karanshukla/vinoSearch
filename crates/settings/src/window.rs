@@ -804,6 +804,22 @@ impl SettingsWindow {
     }
 }
 
+/// What a window takes from the desktop, as config.toml has it; nothing when it can't be read.
+struct Look {
+    system_title_bar: bool,
+    system_colors: bool,
+}
+
+fn saved_look() -> Look {
+    let config = config::default_path()
+        .and_then(|path| Config::load(&path))
+        .ok();
+    Look {
+        system_title_bar: config.as_ref().is_some_and(Config::system_title_bar),
+        system_colors: config.as_ref().is_some_and(Config::system_colors),
+    }
+}
+
 pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
     let page = match page {
         None => None,
@@ -817,7 +833,8 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
             }
         },
     };
-    let app_title_bar = vino_ui::window::app_title_bar();
+    let look = saved_look();
+    let app_title_bar = vino_ui::window::app_title_bar_unless(look.system_title_bar);
     let options = vino_ui::eframe::NativeOptions {
         viewport: vino_ui::window::viewport(
             egui::ViewportBuilder::default()
@@ -835,6 +852,7 @@ pub fn run(app_id: &str, page: Option<&str>) -> ExitCode {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
+            theme::use_system_colours(&cc.egui_ctx, look.system_colors);
             let mut window = SettingsWindow::new(&cc.egui_ctx, page);
             window.app_title_bar = app_title_bar;
             Ok(Box::new(window))
