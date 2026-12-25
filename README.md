@@ -29,7 +29,7 @@ No `sudo` needed. For the terminal command and desktop search without the window
 | Check the install | `vinosearch doctor` |
 | Upgrade | `vinosearch-upgrade`, or **Check for updates** in settings |
 | Add or drop the windows later | `vinosearch-upgrade --gui` or `vinosearch-upgrade --no-gui` |
-| Uninstall | The same `curl` command with `--uninstall` (add `--purge` to delete the index too) |
+| Uninstall | `vinosearch-upgrade --uninstall` (add `--purge` to delete the index too) |
 | Use the Flatpak | Get the bundle from the latest release ([details](docs/install.md#flatpak)) |
 
 ## Requirements

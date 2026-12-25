@@ -136,6 +136,6 @@ Run `flatpak uninstall dev.vinosearch.VinoSearch` to remove the Flatpak (add `--
 
 ## Uninstalling
 
-Run `scripts/install.sh --uninstall` (or pipe the release `install.sh` with `--uninstall`) to remove the service, search integrations, binaries, models (`~/.local/share/vinosearch/models`), and compiled cache (`~/.cache/vinosearch/ov-cache`). Your index, `config.toml`, and OpenVINO runtime are kept unless you pass `--purge` (which still keeps `config.toml`).
+Run `vinosearch-upgrade --uninstall` (from a source checkout, `scripts/install.sh --uninstall`) to remove the service, search integrations, binaries, models (`~/.local/share/vinosearch/models`), and compiled cache (`~/.cache/vinosearch/ov-cache`). Your index, `config.toml`, and OpenVINO runtime are kept unless you pass `--purge` (which still keeps `config.toml`). `vinosearch-upgrade --help` lists every option.
 
 To remove only downloaded models, click **Delete…** on the Model page or run `vinosearch delete-model`.
