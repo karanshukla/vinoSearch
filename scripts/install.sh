@@ -8,7 +8,7 @@
 # From a release download (bin/ next to scripts/) it copies the prebuilt
 # binaries into ~/.local/bin; from a source checkout it builds them with cargo.
 #
-#   scripts/install.sh [--index DIR]... [--device NPU|GPU|CPU] [--no-settings]
+#   scripts/install.sh [--index DIR]... [--device NPU|GPU|CPU] [--no-gui|--gui]
 #   scripts/install.sh --uninstall [--purge]
 #
 #   --index DIR    index DIR (repeatable). Without it you're asked for one;
@@ -17,7 +17,10 @@
 #   --device D     run the model on D instead of the NPU (written to
 #                  config.toml if it doesn't set a device already). With
 #                  no Intel NPU and no device set, the CPU.
-#   --no-settings  skip the settings window (vinosearch-settings)
+#   --no-gui       only the vinosearch command and desktop search, without the
+#                  settings and search windows (vinosearch-settings). A re-run
+#                  keeps it that way. --no-settings is the same.
+#   --gui          add the windows to an install that left them out
 #   --uninstall    remove the service, KRunner / GNOME files and binaries,
 #                  and delete the models and their compiled cache. The
 #                  index, config.toml and the OpenVINO runtime are kept.
@@ -47,7 +50,7 @@ CONFIG="${VINOSEARCH_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/vinosearch/config
 
 roots=()
 device=""
-settings=1
+settings=""
 uninstall=0
 purge=0
 while [ $# -gt 0 ]; do
@@ -56,10 +59,11 @@ while [ $# -gt 0 ]; do
                  roots+=("$2"); shift ;;
         --device) [ $# -ge 2 ] || { echo "--device needs NPU, GPU or CPU" >&2; exit 2; }
                   device="$2"; shift ;;
-        --no-settings) settings=0 ;;
+        --no-gui|--no-settings) settings=0 ;;
+        --gui) settings=1 ;;
         --uninstall) uninstall=1 ;;
         --purge) purge=1 ;;
-        -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -101,6 +105,14 @@ if [ "$uninstall" = 1 ]; then
     exit 0
 fi
 [ "$purge" = 0 ] || die "--purge only goes with --uninstall"
+
+# With neither --gui nor --no-gui, a re-run keeps what is installed and a new
+# install gets the windows.
+installed() { [ -x "$LOCAL_BIN/$1" ] || [ -x "$CARGO_BIN/$1" ]; }
+if [ -z "$settings" ]; then
+    settings=1
+    if installed vinosearch && ! installed vinosearch-settings; then settings=0; fi
+fi
 
 # `a` >= `b`, as dotted versions.
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
@@ -235,6 +247,14 @@ else
     for f in vinosearch vinosearch-settings vinosearch-upgrade; do
         if [ -e "$LOCAL_BIN/$f" ]; then rm -f -- "$LOCAL_BIN/$f" && echo "removed $LOCAL_BIN/$f"; fi
     done
+fi
+if [ "$settings" = 0 ]; then
+    if [ -x "$CARGO_BIN/vinosearch-settings" ]; then
+        cargo uninstall vinosearch-settings 2>/dev/null || rm -f -- "$CARGO_BIN/vinosearch-settings"
+    fi
+    # The search window's menu entry; `vinosearch krunner --install` below rewrites the main one.
+    rm -f -- "$LOCAL_BIN/vinosearch-settings" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/applications/dev.vinosearch.search.desktop"
 fi
 export PATH="$BIN:$PATH"
 
