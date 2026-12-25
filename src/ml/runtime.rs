@@ -1,5 +1,6 @@
 //! The OpenVINO runtime ovfetch installed, and whether it can use the NPU.
 
+use crate::ml::report::Report;
 use anyhow::{Context, Result, bail};
 use openvino::{Core, DeviceType, ElementType, PropertyKey, Shape, Tensor};
 use serde::Deserialize;
@@ -191,75 +192,117 @@ pub fn probe(core: &mut Core, device: &str) -> Result<ProbeTiming> {
     })
 }
 
-/// Print what ovfetch knows about the machine, then load the runtime and run
+/// Whether `device` is among OpenVINO's `devices`. Two GPUs are listed as
+/// `GPU.0` and `GPU.1`, never as `GPU` (pinned by
+/// `tests::a_device_with_two_instances_is_listed_by_its_bare_name`).
+fn listed(devices: &[String], device: &str) -> bool {
+    devices.iter().any(|d| {
+        d.strip_prefix(device)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
+/// Report what ovfetch knows about the machine, then load the runtime and run
 /// the probe. Ok(false) means a check failed and was reported.
-pub fn doctor(prefix: &Path, device: &str) -> Result<bool> {
+pub fn doctor(prefix: &Path, device: &str, report: &mut Report) -> Result<bool> {
     let data = ovfetch::data::Data::load(None)?;
     let machine = ovfetch::detect::machine();
     let status = ovfetch::status::status(&machine, &data);
     let npu = machine.devices.iter().find(|d| d.kind == "npu");
-    println!(
-        "npu:       {}",
-        npu.map_or("none".into(), |d| format!("{} ({})", d.pci_id, d.slot))
-    );
-    println!(
-        "driver:    {}",
-        machine.npu_driver.as_deref().unwrap_or("none")
-    );
-    println!(
-        "compiler:  {}",
-        if machine.npu_compiler {
-            "present"
-        } else {
-            "missing (`ovfetch npu install` fetches Intel's)"
-        }
-    );
+    // Without an NPU, its driver and compiler are nothing to go and install.
+    let npu_fix = |fix: &'static str| match npu {
+        Some(_) => fix,
+        None => "only needed on a machine with an Intel NPU",
+    };
+    match npu {
+        Some(d) => report.ok("npu", "npu", format!("{} ({})", d.pci_id, d.slot)),
+        None => report.warn("npu", "npu", "none", "only needed to run on an Intel NPU"),
+    }
+    match machine.npu_driver.as_deref() {
+        Some(driver) => report.ok("npu", "driver", driver),
+        None => report.warn(
+            "npu",
+            "driver",
+            "none",
+            npu_fix("install Intel's NPU driver"),
+        ),
+    }
+    if machine.npu_compiler {
+        report.ok("npu", "compiler", "present");
+    } else {
+        report.warn(
+            "npu",
+            "compiler",
+            "missing (`ovfetch npu install` fetches Intel's)",
+            npu_fix("run `ovfetch npu install`"),
+        );
+    }
     if let Some(p) = machine
         .npu_prefix
         .as_ref()
         .filter(|_| npu_prefix().is_some())
     {
-        println!("npu prefix: {p} (from `ovfetch npu install`, preloaded)");
+        report.ok(
+            "npu",
+            "npu prefix",
+            format!("{p} (from `ovfetch npu install`, preloaded)"),
+        );
     }
     if let Some(c) = &status.openvino_ceiling {
-        println!("ceiling:   OpenVINO {c}");
+        report.ok("npu", "ceiling", format!("OpenVINO {c}"));
     }
     for w in &status.warnings {
-        println!("warning:   {w}");
+        report.warn("npu", "warning", w.to_string(), "see the detail");
     }
 
     let lock = read_lock(prefix)?;
-    println!("prefix:    {}", prefix.display());
-    println!(
-        "installed: OpenVINO {} ({})",
-        lock.openvino, lock.artifact.id
+    report.ok("runtime", "prefix", prefix.display().to_string());
+    report.ok(
+        "runtime",
+        "installed",
+        format!("OpenVINO {} ({})", lock.openvino, lock.artifact.id),
     );
 
     load(prefix)?;
     let mut core = Core::new()?;
     let version = openvino::version();
-    println!("loaded:    {}", version.build_number);
+    report.ok("runtime", "loaded", version.build_number.to_string());
     let devices: Vec<String> = core
         .available_devices()?
         .iter()
         .map(ToString::to_string)
         .collect();
-    println!("devices:   {}", devices.join(", "));
-    if !devices.iter().any(|d| d == device) {
-        println!("probe:     {device} not available");
+    report.ok("runtime", "devices", devices.join(", "));
+    const PROBE_FIX: &str = "update that device's driver, or run on another with --device";
+    if !listed(&devices, device) {
+        report.fail(
+            "runtime",
+            "probe",
+            format!("{device} not available"),
+            PROBE_FIX,
+        );
         return Ok(false);
     }
 
     match probe(&mut core, device) {
         Ok(t) => {
-            println!(
-                "probe:     ok on {device} (compile {} ms, infer {} us)",
-                t.compile_ms, t.infer_us
+            report.ok(
+                "runtime",
+                "probe",
+                format!(
+                    "ok on {device} (compile {} ms, infer {} us)",
+                    t.compile_ms, t.infer_us
+                ),
             );
             Ok(true)
         }
         Err(e) => {
-            println!("probe:     failed on {device}: {e:#}");
+            report.fail(
+                "runtime",
+                "probe",
+                format!("failed on {device}: {e:#}"),
+                PROBE_FIX,
+            );
             Ok(false)
         }
     }
@@ -389,5 +432,16 @@ mod tests {
         assert_eq!(fallback_chain(Some("CPU")), ["CPU"]);
         assert_eq!(fallback_chain(Some("cpu")), ["CPU"]);
         assert_eq!(fallback_chain(Some("GPU.0")), ["GPU.0", "CPU"]);
+    }
+
+    #[test]
+    fn a_device_with_two_instances_is_listed_by_its_bare_name() {
+        let devices = ["CPU".to_owned(), "GPU.0".to_owned(), "GPU.1".to_owned()];
+        assert!(listed(&devices, "CPU"));
+        assert!(listed(&devices, "GPU"));
+        assert!(listed(&devices, "GPU.1"));
+        assert!(!listed(&devices, "GPU.2"));
+        assert!(!listed(&devices, "NPU"));
+        assert!(!listed(&devices, "GP"));
     }
 }
