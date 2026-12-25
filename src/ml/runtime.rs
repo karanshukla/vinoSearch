@@ -94,6 +94,25 @@ fn pick_device(mut has: impl FnMut(&str) -> bool) -> &'static str {
     rest.iter().find(|d| has(d)).unwrap_or(cpu)
 }
 
+/// Devices to try in order for a requested device, falling back down
+/// `PREFERENCE` (`NPU -> GPU -> CPU`).
+///
+/// - `None`, empty, or `"auto"` (case-insensitive) -> `["NPU", "GPU", "CPU"]`
+/// - `"NPU"` -> `["NPU", "GPU", "CPU"]`
+/// - `"GPU"` -> `["GPU", "CPU"]`
+/// - `"CPU"` -> `["CPU"]`
+/// - Any other explicit OpenVINO device (e.g. `"GPU.0"`) -> `[device, "CPU"]`
+pub fn fallback_chain(requested: Option<&str>) -> Vec<String> {
+    let Some(norm) = vinosearch_shared::config::normalize_device(requested) else {
+        return PREFERENCE.iter().map(|&d| d.to_owned()).collect();
+    };
+    if let Some(pos) = PREFERENCE.iter().position(|&d| d == norm) {
+        PREFERENCE[pos..].iter().map(|&d| d.to_owned()).collect()
+    } else {
+        vec![norm, "CPU".to_owned()]
+    }
+}
+
 /// Load the libraries `ovfetch npu install` put in `npu_prefix`: the NPU
 /// compiler a distro's driver package lacks (Fedora's 1.32.0 rpm), or a
 /// whole driver. They are not on the linker path, so the app loads them
@@ -356,5 +375,19 @@ mod tests {
                 Path::new(&home).join(".local/lib/vinosearch/openvino")
             );
         }
+    }
+
+    #[test]
+    fn fallback_chain_follows_npu_gpu_cpu_order() {
+        assert_eq!(fallback_chain(None), ["NPU", "GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("auto")), ["NPU", "GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("Auto")), ["NPU", "GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("NPU")), ["NPU", "GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("npu")), ["NPU", "GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("GPU")), ["GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("gpu")), ["GPU", "CPU"]);
+        assert_eq!(fallback_chain(Some("CPU")), ["CPU"]);
+        assert_eq!(fallback_chain(Some("cpu")), ["CPU"]);
+        assert_eq!(fallback_chain(Some("GPU.0")), ["GPU.0", "CPU"]);
     }
 }

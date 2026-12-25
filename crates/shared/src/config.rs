@@ -50,6 +50,21 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 pub const DEFAULT_DEVICE: &str = "NPU";
+
+/// Normalize a configured or CLI device string. `None`, empty, or `"auto"`
+/// (case-insensitive) means automatic best-hardware selection (`None`).
+pub fn normalize_device(device: Option<&str>) -> Option<String> {
+    let d = device?.trim();
+    if d.is_empty() || d.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    for known in ["NPU", "GPU", "CPU"] {
+        if d.eq_ignore_ascii_case(known) {
+            return Some(known.to_owned());
+        }
+    }
+    Some(d.to_owned())
+}
 pub const DEFAULT_IDLE_UNLOAD_MINUTES: f64 = 5.0;
 pub const DEFAULT_INDEX_BUSY_PERCENT: u8 = 50;
 /// Big trees of downloaded or installed files in the home folder under names
@@ -1155,5 +1170,22 @@ mod tests {
         assert!(format!("{err:#}").contains("[formats.images]"), "{err:#}");
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn auto_device_normalizes_to_none_and_known_devices_uppercase() {
+        assert_eq!(normalize_device(None), None);
+        assert_eq!(normalize_device(Some("")), None);
+        assert_eq!(normalize_device(Some("  ")), None);
+        assert_eq!(normalize_device(Some("auto")), None);
+        assert_eq!(normalize_device(Some("Auto")), None);
+        assert_eq!(normalize_device(Some("AUTO")), None);
+        assert_eq!(normalize_device(Some("npu")).as_deref(), Some("NPU"));
+        assert_eq!(normalize_device(Some("gpu")).as_deref(), Some("GPU"));
+        assert_eq!(normalize_device(Some("cpu")).as_deref(), Some("CPU"));
+        assert_eq!(normalize_device(Some("GPU.0")).as_deref(), Some("GPU.0"));
+
+        let c: Config = toml::from_str("device = \"auto\"\n").unwrap();
+        assert_eq!(normalize_device(c.device.as_deref()), None);
     }
 }

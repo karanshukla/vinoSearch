@@ -597,38 +597,76 @@ impl Ocr {
         })
     }
 
-    /// Compile on `device`; off the CPU, check it against the CPU on a fixed input whenever it
-    /// compiled fresh or wasn't checked under this OpenVINO. Off the CPU's answer, it runs on the
-    /// CPU.
+    /// Compile on `device`, falling back down `runtime::fallback_chain` (`NPU -> GPU -> CPU`) if
+    /// compilation or the parity check fails. Off the CPU, check it against the CPU on a fixed
+    /// input whenever it compiled fresh or wasn't checked under this OpenVINO.
     pub fn new(core: &mut Core, dir: &Path, device: &str, cache_root: &Path) -> Result<Self> {
         ensure!(
             crate::ml::model::ocr_present(dir),
             "the OCR model is not in {}; run: vinosearch fetch-model",
             dir.display()
         );
-        let mut ocr = Self::compile(core, dir, device, cache_root)?;
-        if device == "CPU" {
-            return Ok(ocr);
-        }
-        let build = openvino::version().build_number;
-        let fresh = ocr.det.iter().chain(&ocr.rec).any(|g| g.fresh);
-        let cosine = match crate::ml::parity::recorded(&ocr.cache) {
-            Some((checked, cosine)) if checked == build && !fresh => cosine,
-            _ => {
-                let mut cpu = Self::compile(core, dir, "CPU", cache_root)?;
-                let cosine = cosine(&ocr.probe()?, &cpu.probe()?);
-                crate::ml::parity::record(&ocr.cache, &build, cosine)?;
-                eprintln!("ocr stage on {device}: cosine {cosine:.5} to the CPU");
-                cosine
+        let chain = crate::ml::runtime::fallback_chain(Some(device));
+        let mut cpu_ref: Option<Vec<f32>> = None;
+        let mut last_err = None;
+        for (i, candidate) in chain.iter().enumerate() {
+            let next = chain.get(i + 1).map(String::as_str);
+            let mut ocr = match Self::compile(core, dir, candidate, cache_root) {
+                Ok(o) => o,
+                Err(e) => {
+                    if let Some(fallback) = next {
+                        eprintln!(
+                            "ocr stage failed to compile on {candidate}: {e:#}; trying {fallback}"
+                        );
+                        last_err = Some(e);
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+            if candidate == "CPU" {
+                return Ok(ocr);
             }
-        };
-        if cosine < crate::ml::parity::MIN_COSINE {
-            eprintln!(
-                "ocr stage on {device} is off the CPU (cosine {cosine:.4}); running it on CPU"
-            );
-            ocr = Self::compile(core, dir, "CPU", cache_root)?;
+            let build = openvino::version().build_number;
+            let fresh = ocr.det.iter().chain(&ocr.rec).any(|g| g.fresh);
+            let cosine = match crate::ml::parity::recorded(&ocr.cache) {
+                Some((checked, cosine)) if checked == build && !fresh => cosine,
+                _ => {
+                    let probe = match ocr.probe() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            if let Some(fallback) = next {
+                                eprintln!(
+                                    "ocr stage failed parity probe on {candidate}: {e:#}; trying {fallback}"
+                                );
+                                last_err = Some(e);
+                                continue;
+                            }
+                            return Err(e);
+                        }
+                    };
+                    if cpu_ref.is_none() {
+                        let mut cpu = Self::compile(core, dir, "CPU", cache_root)?;
+                        cpu_ref = Some(cpu.probe()?);
+                    }
+                    let cosine = cosine(&probe, cpu_ref.as_deref().unwrap());
+                    crate::ml::parity::record(&ocr.cache, &build, cosine)?;
+                    eprintln!("ocr stage on {candidate}: cosine {cosine:.5} to the CPU");
+                    cosine
+                }
+            };
+            if cosine >= crate::ml::parity::MIN_COSINE {
+                return Ok(ocr);
+            }
+            if let Some(fallback) = next {
+                eprintln!(
+                    "ocr stage on {candidate} is off the CPU (cosine {cosine:.4}); trying {fallback}"
+                );
+            } else {
+                return Ok(ocr);
+            }
         }
-        Ok(ocr)
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("ocr stage failed on all devices")))
     }
 
     /// Every graph's output for a fixed input: dark bars on white, so the detector's map isn't all

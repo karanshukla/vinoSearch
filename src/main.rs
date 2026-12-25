@@ -29,7 +29,7 @@ struct Cli {
     /// Settings file [default: ~/.config/vinosearch/config.toml]
     #[arg(long, global = true, env = "VINOSEARCH_CONFIG")]
     config: Option<PathBuf>,
-    /// Inference device (NPU, GPU, or CPU) [default: config, or first available]
+    /// Inference device (auto, NPU, GPU, or CPU) [default: config, or auto]
     #[arg(long, global = true)]
     device: Option<String>,
     /// Unload the model after idle minutes; 0 keeps it loaded [default: config, else 5]
@@ -206,23 +206,27 @@ fn settings(cli: &Cli) -> Result<Settings> {
         .or(file.idle_unload_minutes)
         .unwrap_or(config::DEFAULT_IDLE_UNLOAD_MINUTES);
     config::idle_unload(idle_unload_minutes)?;
-    let default_device = if loads_model(&cli.command) && cli.device.is_none() {
+    let cli_explicit = cli.device.is_some();
+    let cli_device = config::normalize_device(cli.device.as_deref());
+    let file_device = config::normalize_device(file.device.as_deref());
+    let default_device = if loads_model(&cli.command) && cli_device.is_none() {
         runtime::best_device(&runtime::default_prefix(cli.openvino_dir.clone())?)
     } else {
         config::DEFAULT_DEVICE.into()
     };
+    let device = if cli_explicit {
+        cli_device.unwrap_or_else(|| default_device.clone())
+    } else {
+        file_device.unwrap_or_else(|| default_device.clone())
+    };
     Ok(Settings {
-        device: cli
-            .device
-            .clone()
-            .or(file.device.clone())
-            .unwrap_or_else(|| default_device.clone()),
+        device,
         default_device,
         idle_unload_minutes,
         excludes: file.excludes()?,
         types: index::FileTypes::new(&file.formats)?,
         pinned: worker::Pinned {
-            device: cli.device.is_some(),
+            device: cli_explicit,
             idle_unload: cli.idle_unload_minutes.is_some(),
         },
         file,

@@ -718,9 +718,9 @@ fn a_service_that_answers_with_an_error_keeps_its_models() {
 fn the_device_control_picks_by_click_and_by_arrow_keys() {
     let (w, _requests) = window(Page::Model, "device");
     let mut h = harness(w, WIDE, Theme::Light);
-    let npu = h.get_by_role_and_label(Role::RadioButton, "NPU");
+    let auto = h.get_by_role_and_label(Role::RadioButton, "Auto");
     assert_eq!(
-        npu.accesskit_node().toggled(),
+        auto.accesskit_node().toggled(),
         Some(accesskit::Toggled::True)
     );
     h.get_by_role_and_label(Role::RadioButton, "CPU").click();
@@ -731,6 +731,12 @@ fn the_device_control_picks_by_click_and_by_arrow_keys() {
     h.key_press(Key::ArrowLeft);
     settle(&mut h);
     assert_eq!(h.state().config.device.as_deref(), Some("GPU"));
+    h.key_press(Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(h.state().config.device.as_deref(), Some("NPU"));
+    h.key_press(Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(h.state().config.device, None);
 }
 
 #[test]
