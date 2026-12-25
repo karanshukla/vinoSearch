@@ -7,7 +7,7 @@ nav_order: 2
 
 ## Requirements
 
-- Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver). Without an NPU, `install.sh` falls back to CPU execution (pass `--device CPU` to select it explicitly).
+- Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver). Without an NPU, the model runs on an Intel GPU if there is one, else the CPU (`--device` picks one).
 - KDE Plasma or GNOME on Wayland. Other Wayland desktops (Sway, Hyprland, COSMIC) work via `vinosearch menu` with `fuzzel`, `wofi`, `rofi`, `tofi`, or `bemenu`. The settings window requires Wayland.
 - Rust, a C compiler, and OpenSSL development headers are only needed when building from source.
 
