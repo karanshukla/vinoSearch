@@ -23,6 +23,7 @@ editor = "code"             # opens text results at their line [default: system 
 player = "mpv"              # plays media results at their timestamp (mpv, vlc, or celluloid) [default: system default]; or "mpv --start={seconds} {file}"
 rank_opened = true          # list files opened from results higher among near ties; false forgets them [default: true]
 system_title_bar = true     # off by default; the desktop's title bar on the settings and search windows
+system_colors = true        # off by default; KDE's color scheme, or another desktop's accent color, on both windows
 
 [formats.text]
 min_score = 0.65            # lower values return more, looser matches
