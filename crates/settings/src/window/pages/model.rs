@@ -1,9 +1,9 @@
 use vino_ui::eframe::egui;
 
 use crate::window::{
-    Button, ChipKind, Column, Confirm, DEFAULT_DEVICE, DEFAULT_IDLE_UNLOAD_MINUTES,
-    DEFAULT_INDEX_BUSY_PERCENT, DEVICES, Icon, NOT_INSTALLED, Request, Row, SettingsWindow, Status,
-    Tone, fetch_progress, models, size, theme, widgets,
+    Button, ChipKind, Column, Confirm, DEFAULT_IDLE_UNLOAD_MINUTES, DEFAULT_INDEX_BUSY_PERCENT,
+    DEVICES, Icon, NOT_INSTALLED, Request, Row, SettingsWindow, Status, Tone, config,
+    fetch_progress, models, size, theme, widgets,
 };
 
 impl SettingsWindow {
@@ -208,16 +208,16 @@ impl SettingsWindow {
         let mut changed = false;
         widgets::group(ui, |ui| {
             Row::new("Device")
-                .help("NPU is fastest and lowest power (falls back to GPU, then CPU).")
+                .help("Auto picks the best available hardware (NPU, then GPU, then CPU).")
                 .show(ui, |ui, _| {
-                    let current = self.config.device.as_deref().unwrap_or(DEFAULT_DEVICE);
-                    let mut picked = DEVICES
-                        .into_iter()
-                        .find(|d| d.eq_ignore_ascii_case(current))
-                        .unwrap_or(DEFAULT_DEVICE);
+                    let current = config::normalize_device(self.config.device.as_deref());
+                    let mut picked = current
+                        .as_deref()
+                        .and_then(|d| DEVICES.into_iter().find(|opt| opt.eq_ignore_ascii_case(d)))
+                        .unwrap_or("Auto");
                     let options: Vec<(&str, &str)> = DEVICES.iter().map(|d| (*d, *d)).collect();
                     if widgets::button_group(ui, "Device", &mut picked, &options) {
-                        self.config.device = (picked != DEFAULT_DEVICE).then(|| picked.to_owned());
+                        self.config.device = (picked != "Auto").then(|| picked.to_owned());
                         changed = true;
                     }
                 });

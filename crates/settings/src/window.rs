@@ -10,9 +10,9 @@ use vino_ui::theme;
 use vino_ui::widgets::{self, Button, ChipKind, Column, Row, Slider, Tone};
 use vinosearch_shared::apps::{self, App};
 use vinosearch_shared::config::{
-    self, Config, DEFAULT_CODE_MIN_SCORE, DEFAULT_DEVICE, DEFAULT_IDLE_UNLOAD_MINUTES,
-    DEFAULT_IMAGE_EXTENSIONS, DEFAULT_IMAGE_MIN_SCORE, DEFAULT_INDEX_BUSY_PERCENT,
-    DEFAULT_MEDIA_MAX_MINUTES, DEFAULT_MEDIA_MIN_SCORE, DEFAULT_TEXT_MIN_SCORE,
+    self, Config, DEFAULT_CODE_MIN_SCORE, DEFAULT_IDLE_UNLOAD_MINUTES, DEFAULT_IMAGE_EXTENSIONS,
+    DEFAULT_IMAGE_MIN_SCORE, DEFAULT_INDEX_BUSY_PERCENT, DEFAULT_MEDIA_MAX_MINUTES,
+    DEFAULT_MEDIA_MIN_SCORE, DEFAULT_TEXT_MIN_SCORE,
 };
 
 use vinosearch_shared::dbus::{hold, seal};
@@ -101,7 +101,7 @@ impl Page {
 
 const TITLE: &str = "vinoSearch settings";
 
-const DEVICES: [&str; 3] = ["NPU", "GPU", "CPU"];
+const DEVICES: [&str; 4] = ["Auto", "NPU", "GPU", "CPU"];
 
 fn power_hold(key: &str) -> Option<&'static str> {
     match key {

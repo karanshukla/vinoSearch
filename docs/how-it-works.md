@@ -146,7 +146,7 @@ scripts/install-runtime.sh
 vinosearch doctor
 ```
 
-- Freshly compiled non-CPU model stages are checked against reference vectors in `src/ml/parity/`; any stage that diverges from CPU output falls back to CPU automatically.
+- Freshly compiled non-CPU model stages are checked against reference vectors in `src/ml/parity/`; any stage that fails to compile or diverges from CPU output moves on to the next device: NPU, GPU, then CPU.
 - OpenVINO loads dynamically at runtime (`runtime-linking`) with no build-time linking or rpaths. Only ONNX models are supported.
 - If a distro packages the NPU driver without its compiler, `scripts/install-runtime.sh` runs `ovfetch npu install` into `~/.local/lib/ovfetch-npu`, and `vinosearch` preloads those libraries via `RTLD_GLOBAL` before opening the NPU.
 

@@ -563,36 +563,74 @@ impl Compiled for AudioStage {
     }
 }
 
-/// `build` the stage on `device`, then hold it to the CPU's answer for the same input when compiled
-/// fresh or never checked under this OpenVINO; below `parity::MIN_COSINE` it's built on the CPU.
+/// `build` the stage on `device`, falling back down `runtime::fallback_chain` (`NPU -> GPU -> CPU`)
+/// if compilation or the parity check fails. Off the CPU, holds it to the CPU's answer for the
+/// same input when compiled fresh or never checked under this OpenVINO.
 fn checked<S: Compiled>(
     name: &str,
     device: &str,
     mut build: impl FnMut(&str) -> Result<S>,
-    probe: impl FnOnce(&mut S) -> Result<Vec<f32>>,
+    mut probe: impl FnMut(&mut S) -> Result<Vec<f32>>,
 ) -> Result<S> {
-    let mut stage = build(device)?;
-    let Some(reference) = crate::ml::parity::reference(name).filter(|_| device != "CPU") else {
-        return Ok(stage);
-    };
-    let build_id = openvino::version().build_number;
-    let cosine = match crate::ml::parity::recorded(stage.cache()) {
-        Some((checked, cosine)) if checked == build_id && !stage.fresh() => cosine,
-        _ => {
-            let cosine = crate::ml::parity::cosine(&probe(&mut stage)?, &reference);
-            crate::ml::parity::record(stage.cache(), &build_id, cosine)?;
-            eprintln!("{name} stage on {device}: cosine {cosine:.5} to the CPU reference");
-            cosine
+    let chain = crate::ml::runtime::fallback_chain(Some(device));
+    let mut last_err = None;
+    for (i, candidate) in chain.iter().enumerate() {
+        let next = chain.get(i + 1).map(String::as_str);
+        let mut stage = match build(candidate) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(fallback) = next {
+                    eprintln!(
+                        "{name} stage failed to compile on {candidate}: {e:#}; trying {fallback}"
+                    );
+                    last_err = Some(e);
+                    continue;
+                }
+                return Err(e);
+            }
+        };
+        let Some(reference) = crate::ml::parity::reference(name).filter(|_| candidate != "CPU")
+        else {
+            return Ok(stage);
+        };
+        let build_id = openvino::version().build_number;
+        let cosine = match crate::ml::parity::recorded(stage.cache()) {
+            Some((checked, cosine)) if checked == build_id && !stage.fresh() => cosine,
+            _ => match probe(&mut stage) {
+                Ok(vec) => {
+                    let cosine = crate::ml::parity::cosine(&vec, &reference);
+                    crate::ml::parity::record(stage.cache(), &build_id, cosine)?;
+                    eprintln!(
+                        "{name} stage on {candidate}: cosine {cosine:.5} to the CPU reference"
+                    );
+                    cosine
+                }
+                Err(e) => {
+                    if let Some(fallback) = next {
+                        eprintln!(
+                            "{name} stage failed parity probe on {candidate}: {e:#}; trying {fallback}"
+                        );
+                        last_err = Some(e);
+                        drop(stage);
+                        continue;
+                    }
+                    return Err(e);
+                }
+            },
+        };
+        if cosine >= crate::ml::parity::MIN_COSINE {
+            return Ok(stage);
         }
-    };
-    if cosine >= crate::ml::parity::MIN_COSINE {
-        return Ok(stage);
+        if let Some(fallback) = next {
+            eprintln!(
+                "{name} stage on {candidate} is off the CPU reference (cosine {cosine:.4}); trying {fallback}"
+            );
+            drop(stage);
+        } else {
+            return Ok(stage);
+        }
     }
-    eprintln!(
-        "{name} stage on {device} is off the CPU reference (cosine {cosine:.4}); running it on CPU"
-    );
-    drop(stage);
-    build("CPU")
+    Err(last_err.unwrap_or_else(|| anyhow!("{name} stage failed on all devices")))
 }
 
 pub fn parity(cache_root: &Path, device: &str) -> Vec<(&'static str, Option<f32>)> {
@@ -789,12 +827,12 @@ impl Embedder {
     /// Not held to a CPU reference yet: none is checked in for audio.
     pub fn audio(&mut self, f: &crate::ml::audio::Features) -> Result<Vec<f32>> {
         if self.audio.is_none() {
-            self.audio = Some(AudioStage::new(
-                &mut self.core,
-                &self.model_dir,
+            let (core, tok) = (&mut self.core, &self.tok);
+            self.audio = Some(checked(
+                "audio",
                 &self.device,
-                &self.cache,
-                &self.tok,
+                |device| AudioStage::new(core, &self.model_dir, device, &self.cache, tok),
+                |_| unreachable!("no CPU reference for audio"),
             )?);
         }
         let t0 = Instant::now();

@@ -918,10 +918,11 @@ impl<E: Embed, L: FnMut(&str) -> Result<E>> Worker<E, L> {
             Err(e) => eprintln!("file types not applied: {e:#}"),
         }
         if !self.pinned.device {
-            let new = file.device.as_deref().unwrap_or(&self.default_device);
+            let new = config::normalize_device(file.device.as_deref())
+                .unwrap_or_else(|| self.default_device.clone());
             if new != self.device {
                 eprintln!("device changed to {new}");
-                self.device = new.to_owned();
+                self.device = new;
                 *self.status.device.lock().unwrap() = self.device.clone();
                 self.unload("device changed");
             }
