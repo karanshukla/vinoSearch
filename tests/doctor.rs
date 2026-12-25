@@ -25,7 +25,7 @@ fn a_missing_runtime_is_a_failed_check_with_the_same_exit_code() {
     assert!(!plain.status.success());
     assert_eq!(json.status.code(), plain.status.code());
     let got: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(got["failed"], 1);
+    assert_eq!(got["failed"], serde_json::json!(["error"]));
     let last = got["checks"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["status"], "FAIL");
     assert!(

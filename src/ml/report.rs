@@ -30,7 +30,7 @@ struct Check {
 #[derive(Serialize)]
 struct Document<'a> {
     checks: &'a [Check],
-    failed: usize,
+    failed: Vec<&'static str>,
 }
 
 /// Without JSON each row is a `label:     detail` line, which the settings
@@ -101,13 +101,15 @@ impl Report {
         });
     }
 
-    /// `{"checks": [...], "failed": N}`.
+    /// `{"checks": [...], "failed": [...]}`, `failed` naming the checks that
+    /// FAILed, as the other vino apps' does.
     pub fn to_json(&self) -> Result<String> {
         let failed = self
             .checks
             .iter()
             .filter(|c| c.status == Status::Fail)
-            .count();
+            .map(|c| c.label)
+            .collect();
         Ok(serde_json::to_string_pretty(&Document {
             checks: &self.checks,
             failed,
@@ -127,14 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn json_counts_only_the_failed_checks() {
+    fn json_names_only_the_failed_checks() {
         let mut report = Report::new(true);
         report.ok("runtime", "prefix", "/p");
         report.warn("npu", "driver", "none", "install it");
         report.unknown("model", "parity", "not checked yet");
         report.fail("runtime", "probe", "NPU not available", "pick another");
         let got: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
-        assert_eq!(got["failed"], 1);
+        assert_eq!(got["failed"], serde_json::json!(["probe"]));
         let statuses: Vec<&str> = got["checks"]
             .as_array()
             .unwrap()
