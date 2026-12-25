@@ -3,13 +3,8 @@
 #
 #   curl -fsSL https://github.com/karanshukla/vinoSearch/releases/latest/download/install.sh | bash
 #
-# Options go after `bash -s --`, e.g. `| bash -s -- --index ~/Documents`:
-#
-#   vN          that release instead of the newest
-#   anything else is passed to the release's scripts/install.sh:
-#               --index DIR, --device NPU|GPU|CPU, --uninstall [--purge],
-#               --no-gui (no settings or search window; upgrades keep it that
-#               way), --gui (add them back)
+# Options go after `bash -s --`, e.g. `| bash -s -- --index ~/Documents`;
+# `--help` lists them.
 #
 # It downloads the release's tarball and its .sha256, refuses the tarball
 # unless the checksum matches, unpacks it into a private temporary directory
@@ -28,8 +23,36 @@ set -euo pipefail
 REPO="karanshukla/vinoSearch"
 ASSET="vinosearch-x86_64-linux.tar.gz"
 
+# Its own text, not this file's header: piped into bash, $0 is the shell.
+usage() {
+    cat <<'EOF'
+Install, upgrade or uninstall vinoSearch from a GitHub release, for this user.
+
+  curl -fsSL https://github.com/karanshukla/vinoSearch/releases/latest/download/install.sh | bash -s -- [options]
+  vinosearch-upgrade [options]
+
+  vN             that release instead of the newest
+  --index DIR    index DIR (repeatable)
+  --device D     auto, NPU, GPU or CPU, written to config.toml if it doesn't
+                 set a device already. auto, the default, writes nothing and
+                 takes the NPU, then the GPU, then the CPU
+  --no-gui       no settings or search window (--no-settings is the same);
+                 upgrades keep it that way
+  --gui          add the windows back
+  --uninstall    remove the service, search integrations, binaries, models and
+                 compiled cache; the index, config.toml and runtime are kept
+  --purge        with --uninstall, also delete the index and the runtime
+  -h, --help     show this and change nothing
+EOF
+}
+
 main() {
     local tag="${VINO_UPDATE_TAG:-}" arg
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help) usage; return 0 ;;
+        esac
+    done
     local args=()
     for arg in "$@"; do
         case "$arg" in

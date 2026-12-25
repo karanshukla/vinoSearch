@@ -7,6 +7,7 @@ pub mod embed;
 pub mod model;
 pub mod ocr;
 pub mod parity;
+pub mod report;
 pub mod runtime;
 pub mod vision;
 pub mod watchdog;

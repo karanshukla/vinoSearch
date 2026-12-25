@@ -21,7 +21,7 @@ vinoSearch searches files by what is inside them rather than just filenames. You
 
 ## Start here
 
-You need Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver). Without an NPU, `install.sh` falls back to the CPU.
+You need Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver). Without an NPU, it runs on an Intel GPU if there is one, else the CPU.
 
 ```bash
 curl -L https://github.com/karanshukla/vinoSearch/releases/latest/download/vinosearch-x86_64-linux.tar.gz | tar xz

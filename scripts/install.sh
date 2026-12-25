@@ -8,15 +8,16 @@
 # From a release download (bin/ next to scripts/) it copies the prebuilt
 # binaries into ~/.local/bin; from a source checkout it builds them with cargo.
 #
-#   scripts/install.sh [--index DIR]... [--device NPU|GPU|CPU] [--no-gui|--gui]
+#   scripts/install.sh [--index DIR]... [--device auto|NPU|GPU|CPU] [--no-gui|--gui]
 #   scripts/install.sh --uninstall [--purge]
 #
 #   --index DIR    index DIR (repeatable). Without it you're asked for one;
 #                  nothing is indexed unless you name it. At a terminal it
 #                  says how long indexing will take and asks first.
-#   --device D     run the model on D instead of the NPU (written to
-#                  config.toml if it doesn't set a device already). With
-#                  no Intel NPU and no device set, the CPU.
+#   --device D     run the model on D: auto, NPU, GPU or CPU (written to
+#                  config.toml if it doesn't set a device already). auto,
+#                  the default, writes nothing and takes the NPU, then the
+#                  GPU, then the CPU.
 #   --no-gui       only the vinosearch command and desktop search, without the
 #                  settings and search windows (vinosearch-settings). A re-run
 #                  keeps it that way. --no-settings is the same.
@@ -57,13 +58,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --index) [ $# -ge 2 ] || { echo "--index needs a directory" >&2; exit 2; }
                  roots+=("$2"); shift ;;
-        --device) [ $# -ge 2 ] || { echo "--device needs NPU, GPU or CPU" >&2; exit 2; }
+        --device) [ $# -ge 2 ] || { echo "--device needs auto, NPU, GPU or CPU" >&2; exit 2; }
                   device="$2"; shift ;;
         --no-gui|--no-settings) settings=0 ;;
         --gui) settings=1 ;;
         --uninstall) uninstall=1 ;;
         --purge) purge=1 ;;
-        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -71,6 +72,10 @@ done
 
 die() { echo "install.sh: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
+
+# auto is what no device means, so it is never written to config.toml.
+auto=0
+if [ "${device,,}" = auto ]; then device=""; auto=1; fi
 
 if [ "$uninstall" = 1 ]; then
     for dir in "$CARGO_BIN" "$LOCAL_BIN"; do
@@ -178,6 +183,10 @@ want="$device"
 if [ -z "$want" ] && [ -f "$CONFIG" ]; then
     want="$(sed -n 's/^[[:space:]]*device[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG" | head -1)"
 fi
+if [ "${want,,}" = auto ]; then want=""; fi
+if [ "$auto" = 1 ] && [ -n "$want" ]; then
+    echo "$CONFIG already sets a device; leaving it (the settings window changes it)"
+fi
 # An Intel NPU on the PCI bus (class 0x12, processing accelerator), whether
 # or not its driver is loaded.
 intel_npu_on_bus() {
@@ -190,13 +199,13 @@ intel_npu_on_bus() {
 }
 if [ "$(printf %s "${want:-NPU}" | tr a-z A-Z)" = NPU ] && ! compgen -G '/dev/accel/accel*' >/dev/null; then
     # Nothing asked for the NPU and there is none (AMD handhelds, pre-Core
-    # Ultra Intel): the CPU, saved to config.toml like --device CPU. An Intel
-    # NPU without its driver still stops here, since the driver is the fix.
+    # Ultra Intel): the device stays unset, so vinosearch takes the GPU or
+    # the CPU. An Intel NPU without its driver still stops here, since the
+    # driver is the fix.
     if [ -n "$want" ] || intel_npu_on_bus; then
         die "no NPU (/dev/accel/accel*): install Intel's NPU driver, or run on another device with --device CPU"
     fi
-    device=CPU
-    echo "no Intel NPU here, so the model runs on the CPU (--device GPU for an Intel GPU instead)"
+    echo "no Intel NPU here, so the model runs on the GPU if there is one, else the CPU"
 fi
 
 ovfetch_ok() {
@@ -272,8 +281,13 @@ if [ -n "$device" ]; then
 fi
 
 step "Checking the device"
-vinosearch doctor ||
-    die "vinosearch doctor failed (above). Fix the NPU driver, or run on another device with --device CPU"
+if ! vinosearch doctor; then
+    # With no device set and no Intel NPU, a GPU that fails its probe isn't
+    # fatal: loading the model falls back to the CPU.
+    { [ -z "$want" ] && ! intel_npu_on_bus && vinosearch --device CPU doctor; } ||
+        die "vinosearch doctor failed (above). Fix the driver, or run on another device with --device CPU"
+    echo "the picked device failed its check; the model falls back to the CPU, which passed"
+fi
 
 step "Model"
 vinosearch fetch-model

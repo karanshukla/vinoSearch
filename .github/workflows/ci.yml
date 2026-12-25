@@ -159,6 +159,7 @@ jobs:
       # left alone.
       - run: shellcheck -S warning install.sh scripts/*.sh tests/*.sh
       - run: tests/install-gui.sh
+      - run: tests/install-args.sh
 
   # Ranking evals (#107): the testbed indexed on the CPU, every query in
   # evals/queries.toml run, failing under its thresholds. Image queries are

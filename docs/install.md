@@ -7,7 +7,7 @@ nav_order: 2
 
 ## Requirements
 
-- Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver). Without an NPU, `install.sh` falls back to CPU execution (pass `--device CPU` to select it explicitly).
+- Linux with an Intel NPU (Core Ultra or newer) and the [Intel Linux NPU driver](https://github.com/intel/linux-npu-driver). Without an NPU, the model runs on an Intel GPU if there is one, else the CPU (`--device` picks one).
 - KDE Plasma or GNOME on Wayland. Other Wayland desktops (Sway, Hyprland, COSMIC) work via `vinosearch menu` with `fuzzel`, `wofi`, `rofi`, `tofi`, or `bemenu`. The settings window requires Wayland.
 - Rust, a C compiler, and OpenSSL development headers are only needed when building from source.
 
@@ -136,6 +136,6 @@ Run `flatpak uninstall dev.vinosearch.VinoSearch` to remove the Flatpak (add `--
 
 ## Uninstalling
 
-Run `scripts/install.sh --uninstall` (or pipe the release `install.sh` with `--uninstall`) to remove the service, search integrations, binaries, models (`~/.local/share/vinosearch/models`), and compiled cache (`~/.cache/vinosearch/ov-cache`). Your index, `config.toml`, and OpenVINO runtime are kept unless you pass `--purge` (which still keeps `config.toml`).
+Run `vinosearch-upgrade --uninstall` (from a source checkout, `scripts/install.sh --uninstall`) to remove the service, search integrations, binaries, models (`~/.local/share/vinosearch/models`), and compiled cache (`~/.cache/vinosearch/ov-cache`). Your index, `config.toml`, and OpenVINO runtime are kept unless you pass `--purge` (which still keeps `config.toml`). `vinosearch-upgrade --help` lists every option.
 
 To remove only downloaded models, click **Delete…** on the Model page or run `vinosearch delete-model`.

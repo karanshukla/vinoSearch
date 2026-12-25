@@ -55,6 +55,7 @@ vinosearch similar ~/Pictures/IMG_2041.jpg           # find visually similar ind
 vinosearch read-text screenshot.png                  # print extracted OCR text
 vinosearch estimate ~/Development                    # estimate indexing duration and size
 vinosearch doctor                                    # verify NPU, driver, and runtime
+vinosearch doctor --json                             # as JSON: {"checks": [...], "failed": [names]}
 ```
 
 Run `vinosearch --help` for all subcommands and flags.

@@ -1,5 +1,6 @@
 //! `doctor`, `fetch-model`, `delete-model` and `read-text`.
 
+use crate::ml::report::Report;
 use crate::ml::{embed, model, ocr, parity, runtime, vision};
 use crate::service::{krunner, start};
 use crate::{Settings, cache_dir, extract};
@@ -8,25 +9,47 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Checks the runtime and models, and says where the service's log is (not
-/// this command's: in the Flatpak it is under ~/.var/app).
-pub fn doctor(openvino_dir: Option<PathBuf>, s: &Settings) -> Result<bool> {
+/// this command's: in the Flatpak it is under ~/.var/app). With `json`, a
+/// check that stops early still prints the document, and the error too.
+pub fn doctor(openvino_dir: Option<PathBuf>, s: &Settings, json: bool) -> Result<bool> {
+    let mut report = Report::new(json);
+    let result = check_all(openvino_dir, &s.device, &mut report);
+    if json {
+        if let Err(e) = &result {
+            report.fail(
+                "runtime",
+                "error",
+                format!("{e:#}"),
+                "run vinosearch-upgrade, or scripts/install-runtime.sh from a checkout",
+            );
+        }
+        println!("{}", report.to_json()?);
+    }
+    result
+}
+
+fn check_all(openvino_dir: Option<PathBuf>, device: &str, report: &mut Report) -> Result<bool> {
     let prefix = runtime::default_prefix(openvino_dir)?;
-    let ok = runtime::doctor(&prefix, &s.device)?;
-    print_parity(&s.device)?;
-    println!("log:       {}", start::log_where()?);
+    let ok = runtime::doctor(&prefix, device, report)?;
+    report_parity(device, report)?;
+    report.ok("service", "log", start::log_where()?);
     Ok(ok)
 }
 
 /// What the runner found when it last compiled each stage on `device`.
-fn print_parity(device: &str) -> Result<()> {
+fn report_parity(device: &str, report: &mut Report) -> Result<()> {
     if device == "CPU" {
-        println!("parity:    CPU is the reference");
+        report.ok("model", "parity", "CPU is the reference");
         return Ok(());
     }
     let min = parity::MIN_COSINE;
     let checks = embed::parity(&cache_dir()?, device);
     if checks.iter().all(|(_, cosine)| cosine.is_none()) {
-        println!("parity:    not checked yet (checked on first load on {device})");
+        report.unknown(
+            "model",
+            "parity",
+            format!("not checked yet (checked on first load on {device})"),
+        );
         return Ok(());
     }
     let found: Vec<String> = checks
@@ -36,13 +59,22 @@ fn print_parity(device: &str) -> Result<()> {
             None => format!("{stage} not checked yet"),
         })
         .collect();
-    println!(
-        "parity:    {} against the CPU (min {min})",
-        found.join(", ")
-    );
+    let detail = format!("{} against the CPU (min {min})", found.join(", "));
+    if checks.iter().any(|(_, c)| c.is_some_and(|c| c < min)) {
+        report.warn("model", "parity", detail, "update the device's driver");
+    } else if checks.iter().any(|(_, c)| c.is_none()) {
+        report.unknown("model", "parity", detail);
+    } else {
+        report.ok("model", "parity", detail);
+    }
     for (stage, cosine) in &checks {
         if let Some(c) = cosine.filter(|c| *c < min) {
-            println!("warning:   {stage} failed parity ({c:.4} on {device}); falling back to CPU");
+            report.warn(
+                "model",
+                "warning",
+                format!("{stage} failed parity ({c:.4} on {device}); falling back to CPU"),
+                "update the device's driver",
+            );
         }
     }
     Ok(())

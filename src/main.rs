@@ -42,7 +42,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Check the NPU, driver, and OpenVINO runtime.
-    Doctor,
+    Doctor {
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Download required models (verified against pinned SHA-256).
     FetchModel,
     /// Delete downloaded models (keeps the index).
@@ -238,7 +242,7 @@ fn settings(cli: &Cli) -> Result<Settings> {
 /// looked for otherwise: finding it starts OpenVINO.
 fn loads_model(command: &Command) -> bool {
     match command {
-        Command::Doctor
+        Command::Doctor { .. }
         | Command::Index { .. }
         | Command::Estimate { .. }
         | Command::Watch
@@ -310,7 +314,7 @@ fn run(cli: Cli) -> Result<bool> {
         ..
     } = cli;
     match command {
-        Command::Doctor => cli::models::doctor(openvino_dir, &s),
+        Command::Doctor { json } => cli::models::doctor(openvino_dir, &s, json),
         Command::FetchModel => cli::models::fetch(&s),
         Command::DeleteModel => cli::models::delete(),
         Command::Index { paths, yes } => cli::index::index(&paths, yes, openvino_dir, &s),
