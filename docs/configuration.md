@@ -17,7 +17,7 @@ Settings are stored in `~/.config/vinosearch/config.toml`:
 
 ```toml
 exclude = ["~/Downloads"]   # never indexed or watched, even under an indexed root
-device = "NPU"
+device = "NPU"              # or GPU, CPU, auto (NPU, then GPU, then CPU) [default: auto]
 idle_unload_minutes = 5     # unload the model after this many idle minutes; 0 keeps it loaded
 editor = "code"             # opens text results at their line [default: system default]; or "org.kde.kate.desktop", or "foot -e nvim +{line} {file}"
 player = "mpv"              # plays media results at their timestamp (mpv, vlc, or celluloid) [default: system default]; or "mpv --start={seconds} {file}"
