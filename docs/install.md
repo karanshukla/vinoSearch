@@ -30,6 +30,10 @@ This installs binaries into `~/.local/bin` (`x86_64`, glibc 2.39+), downloads Op
 
 Click **Check for updates** on the settings window's About page, or run `vinosearch-upgrade` (pass a tag like `vinosearch-upgrade v6` for a specific release).
 
+## Without the windows
+
+Pass `--no-gui` to either installer to leave out `vinosearch-settings`, which draws the settings and search windows. You get the `vinosearch` command, the background service, and KRunner or GNOME Shell search. Change settings in `config.toml` ([Settings](configuration.md)). Upgrades keep it that way; `vinosearch-upgrade --gui` adds the windows. `--no-settings` still works and does the same.
+
 ## From source
 
 Building from source requires Rust and a C compiler. Running `scripts/install.sh` from a checkout compiles and installs binaries into `~/.cargo/bin`:
