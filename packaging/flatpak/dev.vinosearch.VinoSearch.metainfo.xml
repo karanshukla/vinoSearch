@@ -20,6 +20,16 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="19.0.0" date="2026-12-25">
+      <description>
+        <ul>
+          <li>Consistent Auto | NPU | GPU | CPU hardware switch with NPU to GPU to CPU fallback</li>
+          <li>System title bar and System colors settings, and File types on its own settings page</li>
+          <li>Faster indexing and cold start with token-aware chunking, incremental embedding reuse, and int8 vectors</li>
+          <li>install.sh adds --gui and --no-gui, and vinosearch doctor supports --json</li>
+        </ul>
+      </description>
+    </release>
     <release version="18.0.0" date="2026-12-22">
       <description>
         <ul>
