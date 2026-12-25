@@ -8,7 +8,7 @@ pub const SYMBOLIC_SVG: &str = include_str!("../../../data/dev.vinosearch-symbol
 
 const SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
 
-/// `data/dev.vinosearch.svg`'s shapes, in its units (viewBox 2 2 60 60).
+/// `data/dev.vinosearch.svg`'s shapes, in its units.
 const TILE: [u8; 4] = [14, 14, 16, 255];
 const EDGE: [u8; 4] = [255, 255, 255, 46];
 const WHITE: [u8; 4] = [250, 250, 250, 255];
@@ -58,10 +58,11 @@ fn paint(p: (f32, f32)) -> [f32; 4] {
 }
 
 /// ARGB32 in network byte order, as StatusNotifierItem's IconPixmap wants;
-/// 4x4 samples a pixel.
+/// 4x4 samples a pixel. The whole 64-unit grid, not the app icon's crop: the
+/// tile is then as wide as the symbolic icon's frame, as in the other trays.
 fn pixmap(size: u32) -> ksni::Icon {
     const N: u32 = 4;
-    let unit = 60.0 / size as f32;
+    let unit = 64.0 / size as f32;
     let mut data = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
@@ -69,8 +70,8 @@ fn pixmap(size: u32) -> ksni::Icon {
             for sy in 0..N {
                 for sx in 0..N {
                     let p = (
-                        2.0 + (x as f32 + (sx as f32 + 0.5) / N as f32) * unit,
-                        2.0 + (y as f32 + (sy as f32 + 0.5) / N as f32) * unit,
+                        (x as f32 + (sx as f32 + 0.5) / N as f32) * unit,
+                        (y as f32 + (sy as f32 + 0.5) / N as f32) * unit,
                     );
                     let [r, g, b, a] = paint(p);
                     // Premultiplied, so edges average without dark fringes.
@@ -131,7 +132,7 @@ mod tests {
             handle[2] > 180 && handle[1] < 120,
             "the green handle: {handle:?}"
         );
-        let ring = at(28, 13);
+        let ring = at(28, 15);
         assert!(ring[1] > 200 && ring[2] > 200, "the white ring: {ring:?}");
     }
 
