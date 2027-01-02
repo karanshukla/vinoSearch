@@ -20,6 +20,17 @@
   <!-- Newest first, one per release: software centres and vinoPilot read
        the installed version from here. release.yml checks the tag has its line. -->
   <releases>
+    <release version="23.0.0" date="2027-01-02">
+      <description>
+        <ul>
+          <li>Searches are no longer thrown off by tiny pieces left at the end of long lines</li>
+          <li>Images stay searchable while a new text recognition model reads them again</li>
+          <li>SVG and HEIC images are no longer skipped now and then as if their converter were missing</li>
+          <li>Clearer warnings and labels in the settings window</li>
+          <li>Security update for the D-Bus library (RUSTSEC-2026-0752)</li>
+        </ul>
+      </description>
+    </release>
     <release version="22.0.0" date="2027-01-01">
       <description>
         <ul>
