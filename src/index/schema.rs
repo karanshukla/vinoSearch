@@ -70,6 +70,7 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
     ))?;
     add_column(&conn, "files", "sha256 BLOB")?;
+    add_column(&conn, "files", "reindex INTEGER NOT NULL DEFAULT 0")?;
     add_column(&conn, "chunks", "kind INTEGER NOT NULL DEFAULT 0")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS files_sha256 ON files(sha256);
@@ -173,33 +174,61 @@ fn add_column(conn: &Connection, table: &str, definition: &str) -> Result<()> {
 
 /// A file whose content another file already has keeps no chunks of its
 /// own. When the one holding them goes (deleted, changed, forgotten), they
-/// pass to a copy instead of being dropped, and so does its partial row.
-/// Chunk ids don't change, so loaded Vectors stay valid.
+/// pass to a copy instead of being dropped, and so do its partial row and
+/// pending `reindex` mark. Chunk ids don't change, so loaded Vectors stay valid.
 ///
 /// One trigger, so both go to the same copy, and only when no copy holds
 /// chunks or a partial row of its own: the heir would hold every chunk
 /// twice, or two partial rows.
+fn has_hand_over_reindex(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master
+         WHERE type = 'trigger' AND name = 'hand_over'
+           AND sql LIKE '%reindex%'",
+        [],
+        |r| r.get(0),
+    )
+}
+
 fn hand_over(conn: &Connection) -> Result<()> {
     drop_split_hand_over(conn)?;
-    conn.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS hand_over BEFORE DELETE ON files
-         WHEN OLD.sha256 IS NOT NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM files f WHERE f.sha256 = OLD.sha256 AND f.id != OLD.id
-                 AND (EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
-                      OR EXISTS (SELECT 1 FROM partial p WHERE p.file_id = f.id)))
-         BEGIN
-             UPDATE chunks
-             SET file_id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
-             WHERE file_id = OLD.id
-               AND EXISTS (SELECT 1 FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id);
-             UPDATE partial
-             SET file_id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
-             WHERE file_id = OLD.id
-               AND EXISTS (SELECT 1 FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id);
-         END;",
-    )?;
-    Ok(())
+    if has_hand_over_reindex(conn)? {
+        return Ok(());
+    }
+    conn.busy_timeout(UPGRADE_WAIT)?;
+    let upgrade = (|| -> Result<()> {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        if !has_hand_over_reindex(&tx)? {
+            tx.execute_batch(
+                "DROP TRIGGER IF EXISTS hand_over;
+                 CREATE TRIGGER hand_over BEFORE DELETE ON files
+                 WHEN OLD.sha256 IS NOT NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM files f WHERE f.sha256 = OLD.sha256 AND f.id != OLD.id
+                         AND (EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+                              OR EXISTS (SELECT 1 FROM partial p WHERE p.file_id = f.id)))
+                 BEGIN
+                     UPDATE chunks
+                     SET file_id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
+                     WHERE file_id = OLD.id
+                       AND EXISTS (SELECT 1 FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id);
+                     UPDATE partial
+                     SET file_id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
+                     WHERE file_id = OLD.id
+                       AND EXISTS (SELECT 1 FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id);
+                     UPDATE files
+                     SET reindex = 1
+                     WHERE id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
+                       AND OLD.reindex != 0;
+                 END;",
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    conn.busy_timeout(BUSY_WAIT)?;
+    upgrade
 }
 
 /// Drops the two triggers `hand_over` replaces, which could leave two copies

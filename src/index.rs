@@ -628,12 +628,33 @@ fn write_file(
         ..
     } = chunked;
     let tx = conn.transaction()?;
-    tx.execute("DELETE FROM files WHERE path = ?1", [seen.key])?;
-    tx.execute(
-        "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, ?2, ?3, ?4)",
-        params![seen.key, seen.mtime, seen.size, hash],
-    )?;
-    let file_id = tx.last_insert_rowid();
+    let existing: Option<(i64, Option<Vec<u8>>)> = tx
+        .query_row(
+            "SELECT id, sha256 FROM files WHERE path = ?1",
+            [seen.key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let file_id = match existing {
+        Some((id, Some(ref old_hash))) if old_hash.as_slice() == hash => {
+            // Refresh in place so `hand_over` never shifts stale chunks onto a copy.
+            tx.execute("DELETE FROM chunks WHERE file_id = ?1", [id])?;
+            tx.execute("DELETE FROM partial WHERE file_id = ?1", [id])?;
+            tx.execute(
+                "UPDATE files SET mtime = ?1, size = ?2, reindex = 0 WHERE id = ?3",
+                params![seen.mtime, seen.size, id],
+            )?;
+            id
+        }
+        _ => {
+            tx.execute("DELETE FROM files WHERE path = ?1", [seen.key])?;
+            tx.execute(
+                "INSERT INTO files (path, mtime, size, sha256) VALUES (?1, ?2, ?3, ?4)",
+                params![seen.key, seen.mtime, seen.size, hash],
+            )?;
+            tx.last_insert_rowid()
+        }
+    };
     insert_chunks(&tx, file_id, &first.chunks, vectors, kinds)?;
     leave_rest_for_later(&tx, file_id, first.parts)?;
     if chunked.scan_pages > 0 {
@@ -686,7 +707,11 @@ fn look<'a>(conn: &Connection, path: &'a Path, types: &FileTypes) -> Result<Look
     };
     let known = known_row(conn, key)?;
     let unchanged = known.as_ref().is_some_and(|k| k.is_stamped(&seen));
-    if unchanged && known.as_ref().is_some_and(|k| k.sha256.is_some()) {
+    if unchanged
+        && known
+            .as_ref()
+            .is_some_and(|k| !k.reindex && k.sha256.is_some())
+    {
         return Ok(Look::Settled(Outcome::Unchanged));
     }
     Ok(Look::Open(seen, known))
@@ -730,6 +755,7 @@ struct Known {
     mtime: i64,
     size: i64,
     sha256: Option<Vec<u8>>,
+    reindex: bool,
 }
 
 impl Known {
@@ -741,7 +767,7 @@ impl Known {
 fn known_row(conn: &Connection, key: &str) -> Result<Option<Known>> {
     Ok(conn
         .query_row(
-            "SELECT id, mtime, size, sha256 FROM files WHERE path = ?1",
+            "SELECT id, mtime, size, sha256, reindex FROM files WHERE path = ?1",
             [key],
             |r| {
                 Ok(Known {
@@ -749,6 +775,7 @@ fn known_row(conn: &Connection, key: &str) -> Result<Option<Known>> {
                     mtime: r.get(1)?,
                     size: r.get(2)?,
                     sha256: r.get(3)?,
+                    reindex: r.get::<_, i64>(4)? != 0,
                 })
             },
         )
@@ -764,6 +791,9 @@ fn settle_known(
     hash: &[u8],
     has_holder: bool,
 ) -> Result<Option<Outcome>> {
+    if known.reindex {
+        return Ok(None);
+    }
     if known.sha256.as_deref() == Some(hash) {
         conn.execute(
             "UPDATE files SET mtime = ?1, size = ?2 WHERE id = ?3",
@@ -862,6 +892,20 @@ struct Chunked {
 }
 
 impl Chunked {
+    #[cfg(test)]
+    pub(super) fn for_test(chunks: Vec<(usize, String)>) -> Self {
+        let vectors = chunks.iter().map(|_| vec![0.0; DIM]).collect();
+        Self::all_of(
+            Kind::Image,
+            Extract {
+                parts: 1,
+                chunks,
+                scanned: Vec::new(),
+            },
+            vectors,
+        )
+    }
+
     fn all_of(kind: Kind, first: Extract, vectors: Vec<Vec<f32>>) -> Self {
         let kinds = vec![kind; first.chunks.len()];
         Self {
@@ -976,7 +1020,14 @@ fn image_chunks<E: Embed>(
         Ok(d) => d,
         Err(e) => {
             eprintln!("skip {}: {e:#}", seen.path.display());
-            seen.record(conn, &content.hash)?;
+            let updated = conn.execute(
+                "UPDATE files SET mtime = ?1, size = ?2, reindex = 0
+                 WHERE path = ?3 AND sha256 = ?4 AND reindex != 0",
+                params![seen.mtime, seen.size, seen.key, content.hash.as_slice()],
+            )?;
+            if updated == 0 {
+                seen.record(conn, &content.hash)?;
+            }
             let no_decoder = e.downcast_ref::<crate::ml::vision::NoDecoder>().is_some();
             if no_decoder {
                 purge::skipped_without_decoder(conn)?;
@@ -1582,14 +1633,28 @@ pub fn stamps_under(conn: &Connection, root: &Path) -> Result<HashMap<String, (i
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn stamps_for_stale(conn: &Connection, root: &Path) -> Result<HashMap<String, (i64, i64, bool)>> {
+    let under = Under::new(root);
+    let mut stmt = conn
+        .prepare("SELECT path, mtime, size, reindex FROM files WHERE path >= ?1 AND path < ?2")?;
+    let rows = stmt.query_map([under.from, under.to], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            (r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0),
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn indexable(entry: &walkdir::DirEntry, types: &FileTypes) -> Option<(Kind, fs::Metadata)> {
     let kind = types.kind(entry.path())?;
     let meta = entry.metadata().ok()?;
     (meta.len() <= kind.max_bytes(entry.path())).then_some((kind, meta))
 }
 
-/// Paths under `root` the index is behind on: new, changed, gone, excluded or
-/// no longer wanted. Brings the names of the rest up to date. Needs no model (pinned by
+/// Paths under `root` the index is behind on: new, changed, gone, excluded,
+/// no longer wanted, or marked `reindex`. Brings the names of the rest up to
+/// date. Needs no model (pinned by
 /// `tests::stale_finds_new_changed_and_gone_files`).
 #[cfg(test)]
 pub fn stale(
@@ -1606,14 +1671,15 @@ pub fn stale(
 
 /// Like `stale`, paired with each file's mtime in Unix seconds (or `i64::MAX`
 /// for deleted / no-longer-indexable paths so removals drain first without
-/// loading a model).
+/// loading a model) (pinned by
+/// `index::purge::tests::ocr_only_image_tag_change_marks_holder_without_dropping_chunks`).
 pub fn stale_with_mtime(
     conn: &Connection,
     root: &Path,
     ex: &Excludes,
     types: &FileTypes,
 ) -> Result<Vec<(PathBuf, i64)>> {
-    let mut known = stamps_under(conn, root)?;
+    let mut known = stamps_for_stale(conn, root)?;
     let mut names = names::Check::of(conn, root, types)?;
     let mut out = Vec::new();
     for entry in walk(root, ex).filter(|e| e.file_type().is_file()) {
@@ -1630,7 +1696,7 @@ pub fn stale_with_mtime(
             continue;
         };
         let stamp = stamp_of(&meta);
-        if was != stamp {
+        if was != stamp.map(|(m, s)| (m, s, false)) {
             out.push((path.to_path_buf(), stamp.map_or(0, |(mtime, _)| mtime)));
         }
     }

@@ -55,8 +55,16 @@ pub fn purge_other_models(conn: &Connection) -> Result<Vec<(Kind, usize)>> {
     purge_models_but(conn, &tags)
 }
 
+fn image_ocr_only_change(was: &str, now: &str) -> bool {
+    match (was.split_once("+ocr:"), now.split_once("+ocr:")) {
+        (Some((w_vec, w_ocr)), Some((n_vec, n_ocr))) => w_vec == n_vec && w_ocr != n_ocr,
+        _ => false,
+    }
+}
+
 fn purge_models_but(conn: &Connection, tags: &[(Kind, String)]) -> Result<Vec<(Kind, usize)>> {
     let mut out = Vec::new();
+    let mut dropped_any = false;
     let tx = conn.unchecked_transaction()?;
     for (kind, tag) in tags {
         let was: Option<String> = tx
@@ -66,8 +74,18 @@ fn purge_models_but(conn: &Connection, tags: &[(Kind, String)]) -> Result<Vec<(K
                 |r| r.get(0),
             )
             .optional()?;
-        if was.as_deref().is_some_and(|w| w != tag) {
-            out.push((*kind, drop_kind(&tx, *kind)?));
+        if let Some(w) = was.as_deref()
+            && w != tag
+        {
+            if *kind == Kind::Image && image_ocr_only_change(w, tag) {
+                out.push((*kind, mark_kind_stale(&tx, *kind)?));
+            } else {
+                let n = drop_kind(&tx, *kind)?;
+                if n > 0 {
+                    dropped_any = true;
+                }
+                out.push((*kind, n));
+            }
         }
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
@@ -75,10 +93,22 @@ fn purge_models_but(conn: &Connection, tags: &[(Kind, String)]) -> Result<Vec<(K
         )?;
     }
     tx.commit()?;
-    if out.iter().any(|(_, n)| *n > 0) {
+    if dropped_any {
         compact(conn)?;
     }
     Ok(out)
+}
+
+/// Marks only chunk holders of `kind` with `reindex = 1`, leaving `mtime`,
+/// `sha256`, existing chunks, and duplicate copies intact so search keeps
+/// working until each holder is refreshed in place (pinned by
+/// `tests::ocr_only_image_tag_change_marks_holder_without_dropping_chunks`).
+fn mark_kind_stale(tx: &Connection, kind: Kind) -> Result<usize> {
+    Ok(tx.execute(
+        "UPDATE files SET reindex = 1
+         WHERE id IN (SELECT DISTINCT file_id FROM chunks WHERE kind = ?1)",
+        [kind as i64],
+    )?)
 }
 
 /// Every chunk of `kind`, and the files holding them and their copies.
@@ -777,5 +807,195 @@ mod tests {
             .unwrap();
         assert_eq!(recorded, "text-2");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ocr_only_image_tag_change_marks_holder_without_dropping_chunks() {
+        let dir = std::env::temp_dir().join(format!("vinosearch-ocr-soft-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cat_path = dir.join("cat.png");
+        fs::write(&cat_path, b"img-bytes").unwrap();
+        let (disk_mtime, disk_size) =
+            crate::index::stamp_of(&fs::metadata(&cat_path).unwrap()).unwrap();
+        let mut conn = open(&dir.join("i.sqlite")).unwrap();
+        let tag = |kind: Kind, t: &str| (kind, t.to_owned());
+        let v1 = [
+            tag(Kind::Text, "text-1"),
+            tag(Kind::Document, "text-1"),
+            tag(Kind::Image, "text-1+vision-1/140+ocr:v1/4"),
+        ];
+        assert!(purge_models_but(&conn, &v1).unwrap().is_empty());
+
+        add_file(&conn, "/notes.md", &[0]);
+        let cat_key = cat_path.to_str().unwrap().to_owned();
+        let copy_path = dir.join("copy.png");
+        let copy_key = copy_path.to_str().unwrap().to_owned();
+        add_file(&conn, &cat_key, &[1, 2]);
+        conn.execute(
+            "UPDATE files SET mtime = ?1, size = ?2 WHERE path = ?3",
+            params![disk_mtime, disk_size, &cat_key],
+        )
+        .unwrap();
+        let cat_id: i64 = conn
+            .query_row("SELECT id FROM files WHERE path = ?1", [&cat_key], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        conn.execute(
+            "UPDATE chunks SET kind = ?1 WHERE id = (SELECT min(id) FROM chunks WHERE file_id = ?2)",
+            params![Kind::Image as i64, cat_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE chunks SET kind = ?1 WHERE id = (SELECT max(id) FROM chunks WHERE file_id = ?2)",
+            params![Kind::Document as i64, cat_id],
+        )
+        .unwrap();
+        copy_holding_no_chunks(&conn, &cat_key, &copy_key);
+
+        let v2 = [
+            tag(Kind::Text, "text-1"),
+            tag(Kind::Document, "text-1"),
+            tag(Kind::Image, "text-1+vision-1/140+ocr:v1/5"),
+        ];
+        assert_eq!(purge_models_but(&conn, &v2).unwrap(), [(Kind::Image, 1)]);
+
+        let (mtime, has_sha, reindex): (i64, bool, i64) = conn
+            .query_row(
+                "SELECT mtime, sha256 IS NOT NULL, reindex FROM files WHERE path = ?1",
+                [&cat_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(mtime, disk_mtime, "mtime stays intact");
+        assert!(has_sha, "sha256 stays intact");
+        assert_eq!(reindex, 1, "holder is marked for reindex");
+
+        let copy_reindex: i64 = conn
+            .query_row(
+                "SELECT reindex FROM files WHERE path = ?1",
+                [&copy_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(copy_reindex, 0, "duplicate copy is not marked");
+
+        let holder_chunks_before: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM chunks WHERE file_id = ?1",
+                [cat_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            holder_chunks_before, 2,
+            "existing chunks remain searchable until refresh"
+        );
+        assert!(is_indexed(&conn, &cat_key).unwrap());
+
+        let image_types = crate::index::FileTypes::new(&vinosearch_shared::config::Formats {
+            images: vinosearch_shared::config::ImageFormat {
+                enabled: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        let stale = crate::index::stale_with_mtime(&conn, &dir, &Excludes::default(), &image_types)
+            .unwrap();
+        assert!(
+            stale.contains(&(cat_path.clone(), disk_mtime)),
+            "stale_with_mtime() queues marked holder with its disk mtime"
+        );
+        assert!(
+            stale.contains(&(copy_path.clone(), i64::MAX)),
+            "stale_with_mtime() still detects deleted copy"
+        );
+
+        let seen = crate::index::Seen {
+            path: &cat_path,
+            key: &cat_key,
+            kind: Kind::Image,
+            mtime: disk_mtime,
+            size: disk_size,
+        };
+        let hash: Vec<u8> = conn
+            .query_row(
+                "SELECT sha256 FROM files WHERE path = ?1",
+                [&cat_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let chunked = crate::index::Chunked::for_test(vec![(1, "updated ocr".into())]);
+        crate::index::write_file(&mut conn, &seen, &hash, &chunked).unwrap();
+
+        let (id_after, reindex_after): (i64, i64) = conn
+            .query_row(
+                "SELECT id, reindex FROM files WHERE path = ?1",
+                [&cat_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(id_after, cat_id, "write_file refreshes holder in place");
+        assert_eq!(reindex_after, 0, "reindex flag cleared after refresh");
+        let stale_after =
+            crate::index::stale_with_mtime(&conn, &dir, &Excludes::default(), &image_types)
+                .unwrap();
+        assert!(
+            !stale_after.iter().any(|(p, _)| p == &cat_path),
+            "stale_with_mtime() no longer queues holder after refresh"
+        );
+        let copy_chunks: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM chunks c JOIN files f ON f.id = c.file_id WHERE f.path = ?1",
+                [&copy_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            copy_chunks, 0,
+            "hand_over must not duplicate chunks onto copy"
+        );
+
+        let v3 = [
+            tag(Kind::Text, "text-1"),
+            tag(Kind::Document, "text-1"),
+            tag(Kind::Image, "text-1+vision-2/140+ocr:v1/5"),
+        ];
+        conn.execute(
+            "UPDATE chunks SET kind = ?1 WHERE file_id = ?2",
+            params![Kind::Image as i64, cat_id],
+        )
+        .unwrap();
+        assert_eq!(purge_models_but(&conn, &v3).unwrap(), [(Kind::Image, 2)]);
+        assert!(!is_indexed(&conn, &cat_key).unwrap());
+        assert!(!is_indexed(&conn, &copy_key).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_marked_holder_hands_reindex_flag_to_copy() {
+        let dir =
+            std::env::temp_dir().join(format!("vinosearch-ocr-handover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let conn = open(&dir.join("i.sqlite")).unwrap();
+        add_file(&conn, "/a.png", &[1]);
+        copy_holding_no_chunks(&conn, "/a.png", "/b.png");
+        conn.execute("UPDATE files SET reindex = 1 WHERE path = '/a.png'", [])
+            .unwrap();
+        conn.execute("DELETE FROM files WHERE path = '/a.png'", [])
+            .unwrap();
+        let (copy_reindex, copy_chunks): (i64, i64) = conn
+            .query_row(
+                "SELECT f.reindex, (SELECT count(*) FROM chunks c WHERE c.file_id = f.id)
+                 FROM files f WHERE f.path = '/b.png'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(copy_chunks, 1);
+        assert_eq!(copy_reindex, 1, "copy inherits reindex mark");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

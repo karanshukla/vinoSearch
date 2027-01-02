@@ -1497,6 +1497,151 @@ fn an_image_that_does_not_decode_is_kept_as_a_row_with_no_chunks() {
 }
 
 #[test]
+fn unreadable_marked_image_with_copy_clears_reindex_and_keeps_chunks() {
+    let t = Tree::new("bad-marked-copy");
+    let bytes = b"not a valid png image payload";
+    let a = t.write("a.png", std::str::from_utf8(bytes).unwrap());
+    let b = t.write("b.png", std::str::from_utf8(bytes).unwrap());
+    let a_key = a.to_str().unwrap().to_owned();
+    let b_key = b.to_str().unwrap().to_owned();
+    let meta_a = fs::metadata(&a).unwrap();
+    let meta_b = fs::metadata(&b).unwrap();
+    let mtime_a = meta_a
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let mtime_b = meta_b
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let hash = Sha256::digest(bytes).to_vec();
+
+    let mut conn = t.db();
+    conn.execute(
+        "INSERT INTO files (path, mtime, size, sha256, reindex) VALUES (?1, ?2, ?3, ?4, 1)",
+        params![&a_key, mtime_a, meta_a.len() as i64, &hash],
+    )
+    .unwrap();
+    let a_id = conn.last_insert_rowid();
+    insert_chunks(
+        &conn,
+        a_id,
+        &[(0, String::new())],
+        &[FakeEmbed::vector("old picture")],
+        &[Kind::Image],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO files (path, mtime, size, sha256, reindex) VALUES (?1, ?2, ?3, ?4, 0)",
+        params![&b_key, mtime_b, meta_b.len() as i64, &hash],
+    )
+    .unwrap();
+
+    let mut emb = FakeEmbed::default();
+    let types = images_on();
+    assert!(matches!(
+        one(&mut conn, &mut emb, &a, &types),
+        Outcome::Unreadable { no_decoder: false }
+    ));
+
+    let (a_reindex, a_chunks): (i64, i64) = conn
+        .query_row(
+            "SELECT f.reindex, (SELECT count(*) FROM chunks c WHERE c.file_id = f.id)
+             FROM files f WHERE f.path = ?1",
+            [&a_key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let (b_reindex, b_chunks): (i64, i64) = conn
+        .query_row(
+            "SELECT f.reindex, (SELECT count(*) FROM chunks c WHERE c.file_id = f.id)
+             FROM files f WHERE f.path = ?1",
+            [&b_key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(a_reindex, 0, "holder reindex mark must be cleared");
+    assert_eq!(a_chunks, 1, "holder keeps its existing searchable chunk");
+    assert_eq!(b_reindex, 0, "copy must not inherit reindex mark");
+    assert_eq!(b_chunks, 0, "copy must not receive chunks from hand_over");
+
+    let stale = stale_with_mtime(&conn, &t.root(), &Excludes::default(), &types).unwrap();
+    assert!(
+        stale.is_empty(),
+        "neither copy should remain queued: {stale:?}"
+    );
+}
+
+#[test]
+fn concurrent_open_upgrades_hand_over_trigger_without_race() {
+    let dir = std::env::temp_dir().join(format!("vinosearch-handover-race-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    for iter in 0..60 {
+        let db_path = dir.join(format!("i-{iter}.sqlite"));
+        {
+            let conn = schema::open(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER IF EXISTS hand_over;
+                 CREATE TRIGGER hand_over BEFORE DELETE ON files
+                 WHEN OLD.sha256 IS NOT NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM files f WHERE f.sha256 = OLD.sha256 AND f.id != OLD.id
+                         AND (EXISTS (SELECT 1 FROM chunks c WHERE c.file_id = f.id)
+                              OR EXISTS (SELECT 1 FROM partial p WHERE p.file_id = f.id)))
+                 BEGIN
+                     UPDATE chunks
+                     SET file_id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
+                     WHERE file_id = OLD.id
+                       AND EXISTS (SELECT 1 FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id);
+                     UPDATE partial
+                     SET file_id = (SELECT min(id) FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id)
+                     WHERE file_id = OLD.id
+                       AND EXISTS (SELECT 1 FROM files WHERE sha256 = OLD.sha256 AND id != OLD.id);
+                 END;",
+            )
+            .unwrap();
+        }
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let p = db_path.clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    schema::open(&p).map(|_| ())
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join()
+                .expect("thread panicked")
+                .unwrap_or_else(|e| panic!("iter {iter} open failed: {e:#}"));
+        }
+
+        let conn = schema::open(&db_path).unwrap();
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'hand_over'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            sql.contains("reindex"),
+            "iter {iter}: upgraded trigger must include reindex: {sql}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_image_is_one_chunk_of_its_own_with_no_text() {
     let t = Tree::new("good-image");
     let path = t.root().join("dot.png");
